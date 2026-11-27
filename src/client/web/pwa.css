@@ -1,0 +1,37 @@
+:root {
+  --page-background: #fff;
+  background-color: var(--page-background);
+}
+
+/* WebKit samples this fixed band for the status bar color. The zero-height
+   content box clips the band's background so it stays invisible. */
+#status-bar-probe {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  z-index: 2147483647;
+  pointer-events: none;
+  box-sizing: content-box;
+  height: 0;
+  padding-top: 11px;
+  background-color: var(--page-background);
+  background-clip: content-box;
+}
+
+body {
+  height: 100dvh;
+}
+
+.gmail-connection {
+  padding: 0.8rem;
+  padding-bottom: max(0.8rem, env(safe-area-inset-bottom, 0px));
+}
+
+.gmail-connection form {
+  max-width: 28rem;
+}
+
+.gmail-connection details {
+  margin: 0.6rem 0;
+}

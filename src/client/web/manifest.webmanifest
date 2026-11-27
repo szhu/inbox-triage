@@ -1,0 +1,30 @@
+{
+  "background_color": "#ffffff",
+  "display": "standalone",
+  "icons": [
+    {
+      "purpose": "any",
+      "sizes": "192x192",
+      "src": "./app-icon-192.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "any",
+      "sizes": "512x512",
+      "src": "./app-icon-512.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "maskable",
+      "sizes": "512x512",
+      "src": "./app-icon-maskable.png",
+      "type": "image/png"
+    }
+  ],
+  "id": "./",
+  "name": "Inbox Triage",
+  "scope": "./",
+  "short_name": "Inbox Triage",
+  "start_url": "./",
+  "theme_color": "#ffffff"
+}

@@ -19,3 +19,17 @@ To publish a new version, open **Deploy → Manage deployments**, edit the web a
 ## Tests
 
 Run `bun test` to check the email sanitizer.
+
+## Web deployment
+
+```sh
+bun run build --target web
+```
+
+The web build emits static files. The browser signs in with Google and calls Gmail directly.
+
+Vercel takes the build command and output directory from `vercel.json`. For ChatGPT Sites, build the `web` target and set `static.directory` to `dist` in the Site's hosting manifest.
+
+Enable the [Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com), set up [Google Auth](https://console.cloud.google.com/auth/overview), and create a [Web application OAuth client](https://console.cloud.google.com/auth/clients). Add the deployed site's origin under **Authorized JavaScript origins**. If the consent screen is in testing, add your account as a test user.
+
+Set `GOOGLE_OAUTH_CLIENT_ID` in the build environment, or enter the public client ID on the **Connect Gmail** screen. The browser reuses an unexpired access token when you reload the same tab.
