@@ -1,11 +1,33 @@
 import { lstat, mkdir, mkdtemp, readdir, rename, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 import ts from "typescript";
 import { PAGE_HTML } from "../src/client/page";
 
+const [command, ...args] = process.argv.slice(2);
+const { values } = parseArgs({
+  args,
+  options: { "target": { type: "string" }, "out-dir": { type: "string" } },
+});
+const target = values.target;
+if (
+  (command !== "build" && command !== "push") ||
+  target !== "apps-script" ||
+  values["out-dir"] === "" ||
+  (command === "push" &&
+    (target !== "apps-script" || values["out-dir"] !== undefined))
+) {
+  console.error(
+    command === "push"
+      ? "Usage: bun run push --target apps-script"
+      : "Usage: bun run build --target apps-script [--out-dir PATH]",
+  );
+  process.exit(1);
+}
+
 process.chdir(fileURLToPath(new URL("..", import.meta.url)));
-const outDir = resolve("dist");
+const outDir = resolve(values["out-dir"] ?? "dist");
 
 const outputNames = new Set(["appsscript.json", "main.js"]);
 const legacyAppsScriptNames = new Set([
@@ -111,28 +133,39 @@ function embedClient(script: string) {
   return script.replace(/<\/script/gi, "<\\/script");
 }
 
-const client = await bundle("src/client/apps-script.tsx", { minify: true });
-const html = page(
-  '<base target="_top">',
-  "<script>__BOOTSTRAP__\n" + embedClient(client) + "</script>",
-);
-const server = await bundle("src/server/main.ts", {
-  format: "cjs",
-  define: { __PAGE_HTML__: JSON.stringify(html) },
-});
-// Apps Script's upload parser rejects newer syntax in bundler helpers.
-const compatibleServer = ts.transpileModule(server, {
-  compilerOptions: { target: ts.ScriptTarget.ES2019 },
-}).outputText;
-// Apps Script discovers RPC and web entry points as top-level functions.
-const entrypoints = ["doGet", "requestGmail"];
-const globals = entrypoints
-  .map(
-    (name) =>
-      `function ${name}(...args) { return inboxTriage.${name}(...args); }`,
-  )
-  .join("\n");
-await writeOutput({
-  "main.js": `// ${generated}\nvar inboxTriage = (function () {\nvar module = { exports: {} };\n${compatibleServer}\nreturn module.exports;\n})();\n${globals}\n`,
-  "appsscript.json": await Bun.file("appsscript.json").text(),
-});
+if (target === "apps-script") {
+  const client = await bundle("src/client/apps-script.tsx", { minify: true });
+  const html = page(
+    '<base target="_top">',
+    "<script>__BOOTSTRAP__\n" + embedClient(client) + "</script>",
+  );
+  const server = await bundle("src/server/main.ts", {
+    format: "cjs",
+    define: { __PAGE_HTML__: JSON.stringify(html) },
+  });
+  // Apps Script's upload parser rejects newer syntax in bundler helpers.
+  const compatibleServer = ts.transpileModule(server, {
+    compilerOptions: { target: ts.ScriptTarget.ES2019 },
+  }).outputText;
+  // Apps Script discovers RPC and web entry points as top-level functions.
+  const entrypoints = ["doGet", "requestGmail"];
+  const globals = entrypoints
+    .map(
+      (name) =>
+        `function ${name}(...args) { return inboxTriage.${name}(...args); }`,
+    )
+    .join("\n");
+  await writeOutput({
+    "main.js": `// ${generated}\nvar inboxTriage = (function () {\nvar module = { exports: {} };\n${compatibleServer}\nreturn module.exports;\n})();\n${globals}\n`,
+    "appsscript.json": await Bun.file("appsscript.json").text(),
+  });
+}
+
+if (command === "push") {
+  const clasp = Bun.spawn(["clasp", "push", "--force"], {
+    stdin: "inherit",
+    stdout: "inherit",
+    stderr: "inherit",
+  });
+  process.exit(await clasp.exited);
+}

@@ -1,10 +1,10 @@
 {
   "type": "module",
   "scripts": {
-    "build": "bun scripts/build.ts",
+    "build": "bun scripts/build.ts build",
     "lint": "tsc -p scripts && tsc -p src/server && tsc -p src/client && prettier --check .",
     "lint:fix": "tsc -p scripts && tsc -p src/server && tsc -p src/client && prettier --write .",
-    "push": "bun run build && clasp push --force"
+    "push": "bun scripts/build.ts push"
   },
   "devDependencies": {
     "@types/bun": "^1.3.14",
