@@ -125,16 +125,7 @@ const compatibleServer = ts.transpileModule(server, {
   compilerOptions: { target: ts.ScriptTarget.ES2019 },
 }).outputText;
 // Apps Script discovers RPC and web entry points as top-level functions.
-const entrypoints = [
-  "doGet",
-  "listThreads",
-  "getThreadMessages",
-  "setThreadArchived",
-  "setThreadStarred",
-  "archiveThreads",
-  "markThreadsRead",
-  "markThreadRead",
-];
+const entrypoints = ["doGet", "requestGmail"];
 const globals = entrypoints
   .map(
     (name) =>
