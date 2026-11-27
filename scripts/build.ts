@@ -13,7 +13,7 @@ const { values } = parseArgs({
 const target = values.target;
 if (
   (command !== "build" && command !== "push") ||
-  (target !== "apps-script" && target !== "web") ||
+  (target !== "apps-script" && target !== "demo" && target !== "web") ||
   values["out-dir"] === "" ||
   (command === "push" &&
     (target !== "apps-script" || values["out-dir"] !== undefined))
@@ -21,7 +21,7 @@ if (
   console.error(
     command === "push"
       ? "Usage: bun run push --target apps-script"
-      : "Usage: bun run build --target <apps-script|web> [--out-dir PATH]",
+      : "Usage: bun run build --target <apps-script|demo|web> [--out-dir PATH]",
   );
   process.exit(1);
 }
@@ -223,6 +223,18 @@ if (target === "apps-script") {
     "client.js": client,
     ...Object.fromEntries(
       webAssets.map((name) => [name, Bun.file("src/client/web/" + name)]),
+    ),
+  });
+} else {
+  const client = embedClient(
+    await bundle("src/client/demo.tsx", { minify: true }),
+  );
+  const hash = Bun.CryptoHasher.hash("sha256", client, "base64");
+  await writeOutput({
+    "index.html": standalone(
+      "Inbox Triage",
+      `default-src 'none'; script-src 'sha256-${hash}'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'`,
+      "<script>" + client + "</script>",
     ),
   });
 }

@@ -16,6 +16,14 @@ bun run push --target apps-script
 
 To publish a new version, open **Deploy → Manage deployments**, edit the web app deployment, select **New version**, and click **Deploy**. The deployment runs as the signed-in user. Authorize the Gmail and external-request scopes when prompted.
 
+## Local demo
+
+```sh
+bun run build --target demo --out-dir .build/demo
+```
+
+Open `.build/demo/index.html` to try the inbox with fictional mail. Reload the page to reset its state.
+
 ## Tests
 
 Run `bun test` to check the email sanitizer.
