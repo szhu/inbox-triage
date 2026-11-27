@@ -1,8 +1,3 @@
-// Runs in the browser, inside Apps Script's sandboxed iframe — a completely
-// different runtime from src/server/*.ts (which runs server-side with access
-// to GmailApp etc., and shares nothing with this file at runtime). Talks to
-// the server only through google.script.run.
-
 import {
   createContext,
   useCallback,
@@ -11,31 +6,29 @@ import {
   useRef,
   useState,
 } from "react";
-import { createRoot } from "react-dom/client";
+import type {
+  MailBackend,
+  MailMessage,
+  MailThread,
+  MailView,
+  PageCursor,
+} from "../shared/mail";
 import { sanitizeHtmlToString } from "./sanitizeHtml";
 
-interface ScriptRunner {
-  withSuccessHandler(callback: (value: any) => void): ScriptRunner;
-  withFailureHandler(callback: (error: Error) => void): ScriptRunner;
-  [serverFunction: string]: any;
+interface InboxProps {
+  mail: MailBackend;
+  reload: () => void;
+  title?: string;
+  sessionAction?: React.ReactNode;
 }
-declare const google: { script: { run: ScriptRunner } };
 
-// google.script.run has no way to cancel an in-flight call -- once it's
-// sent, the server runs it to completion regardless. This mirrors what
-// fetch(url, { signal }) does instead: the call still happens, but its
-// result is silently dropped if the signal was already aborted by the
-// time it comes back, so a stale response can never overwrite newer state.
-function runCancelable(
-  run: (
-    onSuccess: (result: any) => void,
-    onError: (error: Error) => void,
-  ) => void,
+function runCancelable<T>(
+  request: Promise<T>,
   signal: AbortSignal,
-  onSuccess: (result: any) => void,
+  onSuccess: (result: T) => void,
   onError: (error: Error) => void,
 ) {
-  run(
+  void request.then(
     (result) => {
       if (!signal.aborted) onSuccess(result);
     },
@@ -64,13 +57,13 @@ const ICONS = {
     '<svg viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="12" rx="2" fill="none" stroke="currentColor"/></svg>',
 };
 
-const PAGE_SIZE = 50;
-
-interface AppState {
-  allThreads: any[];
-  setAllThreads: React.Dispatch<React.SetStateAction<any[]>>;
-  reachedEndOfInbox: boolean;
-  setReachedEndOfInbox: (value: boolean) => void;
+interface AppState extends InboxProps {
+  allThreads: MailThread[];
+  setAllThreads: React.Dispatch<React.SetStateAction<MailThread[]>>;
+  nextPage: PageCursor;
+  setNextPage: (value: PageCursor) => void;
+  fetchThreadMessages: (id: string) => Promise<MailMessage[]>;
+  cachePageMessages: (threads: MailThread[]) => void;
   loadingMore: boolean;
   setLoadingMore: (value: boolean) => void;
   refreshing: boolean;
@@ -81,12 +74,10 @@ interface AppState {
   refresh: () => void;
   markReadOnOpen: boolean;
   setMarkReadOnOpen: (value: boolean) => void;
-  view: "inbox" | "all";
-  setView: (view: "inbox" | "all") => void;
-  // Aborts any thread-list fetch (refresh or infinite-scroll) started by an
-  // earlier call, then returns a fresh signal for the caller's own fetch --
-  // so switching views/refreshing while a scroll fetch is in flight can't
-  // let that stale fetch's result land after the newer one's.
+  view: MailView;
+  setView: (view: MailView) => void;
+  // Gives refresh and Load more a fresh signal so the inbox can discard
+  // results from an older list request.
   startThreadListFetch: () => AbortSignal;
 }
 
@@ -98,59 +89,89 @@ function useAppContext(): AppState {
   return ctx;
 }
 
-function AppProvider({ children }: { children: React.ReactNode }) {
-  const [allThreads, setAllThreads] = useState<any[]>([]);
-  const [reachedEndOfInbox, setReachedEndOfInbox] = useState(false);
+function AppProvider({
+  children,
+  ...props
+}: InboxProps & { children: React.ReactNode }) {
+  const { mail } = props;
+  const [allThreads, setAllThreads] = useState<MailThread[]>([]);
+  const [nextPage, setNextPage] = useState<PageCursor>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null);
   const [openThreadId, setOpenThreadId] = useState<string | null>(null);
   const [markReadOnOpen, setMarkReadOnOpen] = useState(false);
-  const [view, setView] = useState<"inbox" | "all">("inbox");
+  const [view, setView] = useState<MailView>("inbox");
   const threadListAbortController = useRef(new AbortController());
 
   const startThreadListFetch = useCallback(() => {
     threadListAbortController.current.abort();
     threadListAbortController.current = new AbortController();
-    // Whatever fetch was in flight is now abandoned -- if it was an
-    // infinite-scroll append, its result will never arrive to clear this.
+    // An aborted Load more request leaves its loading flag for this call to clear.
     setLoadingMore(false);
     return threadListAbortController.current.signal;
   }, []);
 
+  const messageCache = useRef(
+    new Map<string, Promise<MailMessage[]>>(),
+  ).current;
+  const cachePageMessages = useCallback(
+    (threads: MailThread[]) => {
+      for (const { id, messages } of threads) {
+        if (messages) messageCache.set(id, Promise.resolve(messages));
+      }
+    },
+    [messageCache],
+  );
+  const fetchThreadMessages = useCallback(
+    (id: string) => {
+      const cached = messageCache.get(id);
+      if (cached) return cached;
+      const request = mail.getThreadMessages(id).catch((error: unknown) => {
+        if (messageCache.get(id) === request) messageCache.delete(id);
+        throw error;
+      });
+      messageCache.set(id, request);
+      return request;
+    },
+    [mail, messageCache],
+  );
+
   const refresh = useCallback(() => {
     const signal = startThreadListFetch();
-    setReachedEndOfInbox(false);
+    setNextPage(null);
     setRefreshing(true);
     runCancelable(
-      (onSuccess, onError) =>
-        google.script.run
-          .withSuccessHandler(onSuccess)
-          .withFailureHandler(onError)
-          .listThreads(view, 0),
+      mail.listThreads(view, null, signal),
       signal,
-      (threads: any[]) => {
+      ({ threads, nextPage }) => {
         setRefreshing(false);
-        cacheThreadListMessages(threads);
+        cachePageMessages(threads);
         setAllThreads(threads);
-        setReachedEndOfInbox(threads.length < PAGE_SIZE);
+        setNextPage(nextPage);
       },
       (error: Error) => {
         setRefreshing(false);
         fail(error);
       },
     );
-  }, [view, startThreadListFetch]);
+  }, [mail, view, startThreadListFetch, cachePageMessages]);
 
-  useEffect(refresh, [refresh]);
+  useEffect(() => {
+    refresh();
+    return () => threadListAbortController.current.abort();
+  }, [refresh]);
 
   return (
     <AppContext.Provider
       value={{
+        ...props,
         allThreads,
         setAllThreads,
-        reachedEndOfInbox,
-        setReachedEndOfInbox,
+        nextPage,
+        setNextPage,
+        fetchThreadMessages,
+        cachePageMessages,
         loadingMore,
         setLoadingMore,
         refreshing,
@@ -171,93 +192,6 @@ function AppProvider({ children }: { children: React.ReactNode }) {
   );
 }
 
-// A cache-and-dedupe layer in front of server calls whose results never go
-// stale for a given key (e.g. a thread's messages, which are immutable once
-// sent). A successful result is cached forever; a call already in flight for
-// the same key is joined instead of firing a duplicate request.
-const callCache = new Map<string, any>();
-const callsInFlight = new Map<string, Array<(result: any) => void>>();
-
-function cachedCall(
-  key: string,
-  run: (onSuccess: (result: any) => void) => void,
-  onSuccess: (result: any) => void,
-) {
-  if (callCache.has(key)) {
-    onSuccess(callCache.get(key));
-    return;
-  }
-  const waiters = callsInFlight.get(key);
-  if (waiters) {
-    waiters.push(onSuccess);
-    return;
-  }
-  callsInFlight.set(key, [onSuccess]);
-  run((result) => {
-    callCache.set(key, result);
-    const toNotify = callsInFlight.get(key) ?? [];
-    callsInFlight.delete(key);
-    for (const notify of toNotify) notify(result);
-  });
-}
-
-function fetchThreadMessages(
-  threadId: string,
-  onSuccess: (messages: any[]) => void,
-) {
-  cachedCall(
-    `getThreadMessages:${threadId}`,
-    (settle) =>
-      google.script.run
-        .withSuccessHandler(settle)
-        .withFailureHandler(fail)
-        .getThreadMessages(threadId),
-    onSuccess,
-  );
-}
-
-// listThreads already fetches each thread's messages server-side (to
-// compute sender/senderGroup), so it ships them along too -- seed the
-// same cache fetchThreadMessages reads from, so opening one of these
-// threads doesn't re-fetch messages it was just sent a moment ago.
-function cacheThreadListMessages(threads: any[]) {
-  for (const t of threads) {
-    if (t.messages) callCache.set(`getThreadMessages:${t.id}`, t.messages);
-  }
-}
-
-// Bumped every time a different sender is selected, so an in-flight
-// background prefetch from a previously selected sender can tell it's stale
-// and stop issuing further fetches instead of racing the new selection.
-let senderPrefetchGeneration = 0;
-
-// Prefetches (and caches) messages for every thread in a sender's group in
-// the background, one at a time, so opening any of them afterward is
-// instant. Stops as soon as a different sender is selected.
-function prefetchSenderMessages(
-  group: string,
-  generation: number,
-  allThreads: any[],
-) {
-  const threadIds = allThreads
-    .filter((t) => t.senderGroup === group)
-    .map((t) => t.id)
-    .filter((id) => !callCache.has(`getThreadMessages:${id}`));
-  let i = 0;
-  const next = () => {
-    if (generation !== senderPrefetchGeneration) return;
-    if (i >= threadIds.length) return;
-    const threadId = threadIds[i++];
-    fetchThreadMessages(threadId, () => {
-      if (generation !== senderPrefetchGeneration) return;
-      next();
-    });
-  };
-  next();
-}
-
-declare const PAGE_DATA: { appUrl: string };
-
 // Shows who sent the most recent thread in the group, plus how many other
 // distinct people/senders have also sent one -- e.g. "Aria Kovalovich +2"
 // -- rather than an arbitrary single name, since a sender group commonly
@@ -265,7 +199,7 @@ declare const PAGE_DATA: { appUrl: string };
 // domain like google.com covering several different Google products/teams).
 // The "+N" part is returned separately so it can be styled less prominently
 // than the name itself.
-function senderGroupSummary(threads: any[]): {
+function senderGroupSummary(threads: MailThread[]): {
   name: string;
   othersCount: number;
 } {
@@ -371,6 +305,9 @@ function Topbar() {
     setMarkReadOnOpen,
     view,
     setView,
+    reload,
+    title,
+    sessionAction,
   } = useAppContext();
   return (
     <div id="topbar">
@@ -379,10 +316,10 @@ function Topbar() {
         onDoubleClick={() => {
           navigatingAway = true;
           document.body.style.opacity = "0";
-          window.top!.location.href = PAGE_DATA.appUrl;
+          reload();
         }}
       >
-        Inbox Triage
+        {title ?? "Inbox Triage"}
       </h1>
       <div className="view-switch">
         <button
@@ -416,17 +353,25 @@ function Topbar() {
         pending={refreshing || loadingMore}
         onClick={refresh}
       />
+      {sessionAction}
     </div>
   );
 }
 
-function SenderRow({ group, threads }: { group: string; threads: any[] }) {
+function SenderRow({
+  group,
+  threads,
+}: {
+  group: string;
+  threads: MailThread[];
+}) {
   const {
     selectedGroup,
     setSelectedGroup,
     openThreadId,
     setOpenThreadId,
     setAllThreads,
+    mail,
   } = useAppContext();
   const [pending, setPending] = useState(false);
   const unread = threads.filter((t) => t.isUnread).length;
@@ -438,13 +383,10 @@ function SenderRow({ group, threads }: { group: string; threads: any[] }) {
   function archiveSender() {
     const toArchive = threads.filter((t) => !t.archived);
     setPending(true);
-    google.script.run
-      .withSuccessHandler(() => setPending(false))
-      .withFailureHandler((error: Error) => {
-        setPending(false);
-        fail(error);
-      })
-      .archiveThreads(toArchive.map((t) => t.id));
+    void mail
+      .archiveThreads(toArchive.map((t) => t.id))
+      .catch(fail)
+      .finally(() => setPending(false));
     const toArchiveIds = new Set(toArchive.map((t) => t.id));
     setAllThreads((all) =>
       all.map((t) => (toArchiveIds.has(t.id) ? { ...t, archived: true } : t)),
@@ -497,7 +439,8 @@ function SenderRow({ group, threads }: { group: string; threads: any[] }) {
 }
 
 function SenderList() {
-  const { allThreads, selectedGroup, setSelectedGroup } = useAppContext();
+  const { allThreads, selectedGroup, setSelectedGroup, fetchThreadMessages } =
+    useAppContext();
   const groups = [...new Set(allThreads.map((t) => t.senderGroup))];
 
   useEffect(() => {
@@ -507,9 +450,20 @@ function SenderList() {
 
   useEffect(() => {
     if (!selectedGroup) return;
-    senderPrefetchGeneration++;
-    prefetchSenderMessages(selectedGroup, senderPrefetchGeneration, allThreads);
-  }, [selectedGroup]);
+    let active = true;
+    const prefetch = async () => {
+      for (const thread of allThreads) {
+        if (!active) break;
+        if (thread.senderGroup === selectedGroup)
+          await fetchThreadMessages(thread.id);
+      }
+    };
+    // An on-demand open can retry if a background request fails.
+    void prefetch().catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [selectedGroup, allThreads, fetchThreadMessages]);
 
   return (
     <div id="senders">
@@ -524,13 +478,14 @@ function SenderList() {
   );
 }
 
-function Row({ t }: { t: any }) {
+function Row({ t }: { t: MailThread }) {
   const {
     selectedGroup,
     openThreadId,
     setOpenThreadId,
     setAllThreads,
     markReadOnOpen,
+    mail,
   } = useAppContext();
   const [pendingAction, setPendingAction] = useState<
     "archive" | "read" | "star" | null
@@ -541,13 +496,10 @@ function Row({ t }: { t: any }) {
   function archiveOne() {
     const nowArchived = !t.archived;
     setPendingAction("archive");
-    google.script.run
-      .withSuccessHandler(() => setPendingAction(null))
-      .withFailureHandler((error: Error) => {
-        setPendingAction(null);
-        fail(error);
-      })
-      .setThreadArchived(t.id, nowArchived);
+    void mail
+      .setThreadArchived(t.id, nowArchived)
+      .catch(fail)
+      .finally(() => setPendingAction(null));
     setAllThreads((all) =>
       all.map((row) =>
         row.id === t.id ? { ...row, archived: nowArchived } : row,
@@ -558,13 +510,10 @@ function Row({ t }: { t: any }) {
   function toggleThreadRead() {
     const nowRead = t.isUnread;
     setPendingAction("read");
-    google.script.run
-      .withSuccessHandler(() => setPendingAction(null))
-      .withFailureHandler((error: Error) => {
-        setPendingAction(null);
-        fail(error);
-      })
-      .markThreadRead(t.id, nowRead);
+    void mail
+      .markThreadRead(t.id, nowRead)
+      .catch(fail)
+      .finally(() => setPendingAction(null));
     setAllThreads((all) =>
       all.map((row) =>
         row.id === t.id ? { ...row, isUnread: !nowRead } : row,
@@ -573,7 +522,7 @@ function Row({ t }: { t: any }) {
   }
 
   function markAsReadSilently() {
-    google.script.run.withFailureHandler(fail).markThreadRead(t.id, true);
+    void mail.markThreadRead(t.id, true).catch(fail);
     setAllThreads((all) =>
       all.map((row) => (row.id === t.id ? { ...row, isUnread: false } : row)),
     );
@@ -582,13 +531,10 @@ function Row({ t }: { t: any }) {
   function toggleThreadStarred() {
     const nowStarred = !t.isStarred;
     setPendingAction("star");
-    google.script.run
-      .withSuccessHandler(() => setPendingAction(null))
-      .withFailureHandler((error: Error) => {
-        setPendingAction(null);
-        fail(error);
-      })
-      .setThreadStarred(t.id, nowStarred);
+    void mail
+      .setThreadStarred(t.id, nowStarred)
+      .catch(fail)
+      .finally(() => setPendingAction(null));
     setAllThreads((all) =>
       all.map((row) =>
         row.id === t.id ? { ...row, isStarred: nowStarred } : row,
@@ -655,30 +601,28 @@ function Row({ t }: { t: any }) {
 function ThreadRows() {
   const {
     allThreads,
-    reachedEndOfInbox,
+    nextPage,
     loadingMore,
     setLoadingMore,
     setAllThreads,
-    setReachedEndOfInbox,
+    setNextPage,
+    mail,
     view,
     startThreadListFetch,
+    cachePageMessages,
   } = useAppContext();
 
   const loadMore = useCallback(() => {
-    if (loadingMore || reachedEndOfInbox) return;
+    if (loadingMore || nextPage === null) return;
     const signal = startThreadListFetch();
     setLoadingMore(true);
     runCancelable(
-      (onSuccess, onError) =>
-        google.script.run
-          .withSuccessHandler(onSuccess)
-          .withFailureHandler(onError)
-          .listThreads(view, allThreads.length),
+      mail.listThreads(view, nextPage, signal),
       signal,
-      (threads: any[]) => {
+      ({ threads, nextPage }) => {
         setLoadingMore(false);
-        cacheThreadListMessages(threads);
-        setReachedEndOfInbox(threads.length < PAGE_SIZE);
+        cachePageMessages(threads);
+        setNextPage(nextPage);
         setAllThreads((all) => {
           const seen = new Set(all.map((t) => t.id));
           return all.concat(threads.filter((t) => !seen.has(t.id)));
@@ -691,15 +635,17 @@ function ThreadRows() {
     );
   }, [
     loadingMore,
-    reachedEndOfInbox,
-    allThreads.length,
+    nextPage,
+    mail,
+    setNextPage,
     view,
     startThreadListFetch,
+    cachePageMessages,
   ]);
 
   return (
     <div id="main">
-      <div id="threads" hidden={allThreads.length === 0}>
+      <div id="threads" hidden={allThreads.length === 0 && nextPage === null}>
         <div className="header">
           <span>Subject</span>
           <span>Date</span>
@@ -711,7 +657,7 @@ function ThreadRows() {
             <Row key={t.id} t={t} />
           ))}
         </div>
-        {reachedEndOfInbox ? null : (
+        {nextPage === null ? null : (
           <button
             className="load-more-btn"
             onClick={loadMore}
@@ -725,7 +671,7 @@ function ThreadRows() {
   );
 }
 
-function Message({ m }: { m: any }) {
+function Message({ m }: { m: MailMessage }) {
   const address = m.from.match(/<([^>]+)>/)?.[1] ?? m.from;
   return (
     <div className="messages">
@@ -766,12 +712,27 @@ function Messages({
   threadId: string;
   onLoaded: () => void;
 }) {
-  const [messages, setMessages] = useState<any[] | null>(null);
+  const { fetchThreadMessages } = useAppContext();
+  const [messages, setMessages] = useState<MailMessage[] | null>(null);
+  const [error, setError] = useState("");
 
   useEffect(() => {
+    let active = true;
     setMessages(null);
-    fetchThreadMessages(threadId, setMessages);
-  }, [threadId]);
+    setError("");
+    void fetchThreadMessages(threadId).then(
+      (result) => {
+        if (active) setMessages(result);
+      },
+      (reason: unknown) => {
+        if (active)
+          setError(reason instanceof Error ? reason.message : String(reason));
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [threadId, fetchThreadMessages]);
 
   // Only fires while this component is mounted, i.e. while its thread is
   // still open -- closing the thread before this fires (even if a fetch
@@ -783,7 +744,7 @@ function Messages({
   if (messages === null) {
     return (
       <div className="row messages-row" data-messages-for={threadId}>
-        <div className="cell messages-cell">Loading...</div>
+        <div className="cell messages-cell">{error || "Loading..."}</div>
       </div>
     );
   }
@@ -791,20 +752,23 @@ function Messages({
   return (
     <div className="row messages-row" data-messages-for={threadId}>
       <div className="cell messages-cell">
-        <div>
-          <a
-            className="open-in-gmail"
-            href={
-              "https://mail.google.com/mail/?authuser=" +
-              messages[0].userEmail +
-              "#all/" +
-              threadId
-            }
-            target="_blank"
-          >
-            Open thread in Gmail
-          </a>
-        </div>
+        {messages[0]?.userEmail ? (
+          <div>
+            <a
+              className="open-in-gmail"
+              href={
+                "https://mail.google.com/mail/?authuser=" +
+                encodeURIComponent(messages[0].userEmail) +
+                "#all/" +
+                encodeURIComponent(threadId)
+              }
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Open thread in Gmail
+            </a>
+          </div>
+        ) : null}
         {messages.map((m) => (
           <Message key={m.id} m={m} />
         ))}
@@ -813,9 +777,9 @@ function Messages({
   );
 }
 
-function App() {
+export function Inbox(props: InboxProps) {
   return (
-    <AppProvider>
+    <AppProvider {...props}>
       <Topbar />
       <div id="body">
         <SenderList />
@@ -824,5 +788,3 @@ function App() {
     </AppProvider>
   );
 }
-
-createRoot(document.getElementById("app")!).render(<App />);
