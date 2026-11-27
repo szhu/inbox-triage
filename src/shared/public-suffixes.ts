@@ -1,6 +1,6 @@
 // Generated from https://publicsuffix.org/list/public_suffix_list.dat
 // (comment lines and wildcard/exception rules stripped)
-const PUBLIC_SUFFIXES = new Set([
+export const PUBLIC_SUFFIXES = new Set([
   "ac",
   "com.ac",
   "edu.ac",

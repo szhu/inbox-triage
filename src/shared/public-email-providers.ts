@@ -1,6 +1,6 @@
 // Generated from email-providers' common.json (npm: email-providers)
 // Domains with a Majestic Million rank < 100000
-const PUBLIC_EMAIL_PROVIDERS = new Set([
+export const PUBLIC_EMAIL_PROVIDERS = new Set([
   "facebook.com",
   "qq.com",
   "yahoo.com",
