@@ -40,6 +40,8 @@ export const PAGE_HTML = `<!DOCTYPE html>
     #app { display: flex; flex-direction: column; height: 100%; }
     #topbar { display: flex; align-items: center; gap: 0.6rem; padding: 0.6rem 0.8rem; border-bottom: 1px solid #ddd; flex-shrink: 0; }
     #topbar h1 { font-size: 1.1rem; margin: 0 auto 0 0; }
+    #topbar { overflow-x: auto; white-space: nowrap; }
+    #topbar > * { flex-shrink: 0; }
     #body { display: flex; flex: 1; overflow: hidden; }
     #senders { width: clamp(200px, 33vw, 340px); overflow-y: auto; border-right: 1px solid #ddd; flex-shrink: 0; }
     .sender-pane { display: flex; flex: none; flex-direction: column; }
