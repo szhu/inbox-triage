@@ -12,7 +12,9 @@ import {
 } from "./gmail-data";
 import type { MailThread, MailView, PageCursor } from "./mail";
 
-export const gmailUrl = "https://gmail.googleapis.com/gmail/v1/users/me";
+export const gmailOrigin = "https://gmail.googleapis.com";
+export const gmailUserPath = "/gmail/v1/users/me";
+export const gmailUrl = gmailOrigin + gmailUserPath;
 
 export interface GmailRequest {
   path: string;
@@ -54,7 +56,15 @@ export function* listThreads(
   const nextPage = page.nextPageToken ?? null;
   if (ids.length === 0) return { threads: [], nextPage };
 
-  const details = (yield ids.map(threadRequest)) as GmailThread[];
+  // Gmail recommends at most 50 requests per batch, so smaller batches leave headroom.
+  // Batches of 50 full-thread reads have hit Gmail's concurrency limit.
+  const batchSize = 20;
+  const details: GmailThread[] = [];
+  for (let offset = 0; offset < ids.length; offset += batchSize) {
+    const requests = ids.slice(offset, offset + batchSize).map(threadRequest);
+    const batch = (yield requests) as GmailThread[];
+    details.push(...batch);
+  }
   const threads: EncodedThreadPage["threads"] = [];
   for (const detail of details) {
     const thread = summarizeThread(detail);

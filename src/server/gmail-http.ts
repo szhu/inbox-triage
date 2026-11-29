@@ -1,13 +1,9 @@
 import { gmailUrl, type GmailRequest } from "../shared/gmail";
-
-function readResponse(
-  response: GoogleAppsScript.URL_Fetch.HTTPResponse,
-): unknown {
-  const status = response.getResponseCode();
-  if (status < 200 || status >= 300)
-    throw new Error("Gmail returned HTTP " + status + ".");
-  return JSON.parse(response.getContentText());
-}
+import {
+  checkGmailStatus,
+  makeGmailBatch,
+  parseGmailBatch,
+} from "../shared/gmail-batch";
 
 export function sendGmailRequests(
   requests: GmailRequest[],
@@ -19,24 +15,36 @@ export function sendGmailRequests(
     muteHttpExceptions: true,
   };
 
-  if (requests.length <= 1 || requests.some(({ body }) => body)) {
-    return requests.map(({ path, body }) =>
-      readResponse(
-        UrlFetchApp.fetch(gmailUrl + path, {
-          ...options,
-          ...(body
-            ? {
-                method: "post" as const,
-                contentType: "application/json",
-                payload: JSON.stringify(body),
-              }
-            : { method: "get" as const }),
-        }),
-      ),
-    );
+  function send({ path, body }: GmailRequest) {
+    const response = UrlFetchApp.fetch(gmailUrl + path, {
+      ...options,
+      ...(body
+        ? {
+            method: "post" as const,
+            contentType: "application/json",
+            payload: JSON.stringify(body),
+          }
+        : { method: "get" as const }),
+    });
+    checkGmailStatus(response.getResponseCode());
+    return JSON.parse(response.getContentText());
   }
 
-  return UrlFetchApp.fetchAll(
-    requests.map(({ path }) => ({ url: gmailUrl + path, ...options })),
-  ).map(readResponse);
+  const batch = makeGmailBatch(requests);
+  if (!batch) return requests.map(send);
+  const response = UrlFetchApp.fetch(batch.url, {
+    ...options,
+    method: "post",
+    contentType: batch.contentType,
+    payload: batch.payload,
+  });
+  checkGmailStatus(response.getResponseCode());
+  const contentType = Object.entries(response.getHeaders()).find(
+    ([name]) => name.toLowerCase() === "content-type",
+  )?.[1];
+  return parseGmailBatch(
+    String(contentType ?? ""),
+    response.getContentText(),
+    requests.length,
+  );
 }
