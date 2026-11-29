@@ -54,6 +54,8 @@ const ICONS = {
     '<svg viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7" fill="none" stroke="currentColor" stroke-width="2"/></svg>',
   unchecked:
     '<svg viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="12" rx="2" fill="none" stroke="currentColor"/></svg>',
+  indeterminate:
+    '<svg viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="12" rx="2" fill="none" stroke="currentColor"/><path d="M5 8h6" stroke="currentColor" stroke-width="2"/></svg>',
 };
 
 interface AppState {
@@ -72,7 +74,7 @@ interface AppState {
   openThreadId: string | null;
   setOpenThreadId: (threadId: string | null) => void;
   refresh: () => void;
-  markReadOnOpen: boolean;
+  markReadOnOpen: boolean | null;
   setMarkReadOnOpen: (value: boolean) => void;
   view: MailView;
   setView: (view: MailView) => void;
@@ -102,7 +104,7 @@ function AppProvider({
   const [refreshing, setRefreshing] = useState(false);
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null);
   const [openThreadId, setOpenThreadId] = useState<string | null>(null);
-  const [markReadOnOpen, setMarkReadOnOpen] = useState(false);
+  const [markReadOnOpen, setMarkReadOnOpen] = useState<boolean | null>(null);
   const [view, setView] = useState<MailView>("inbox");
   const threadListAbortController = useRef(new AbortController());
 
@@ -337,6 +339,12 @@ function Toolbar() {
     view,
     setView,
   } = useAppContext();
+  const markReadIcon =
+    markReadOnOpen === null
+      ? "indeterminate"
+      : markReadOnOpen
+        ? "checked"
+        : "unchecked";
   return (
     <>
       <div className="view-switch">
@@ -355,13 +363,13 @@ function Toolbar() {
       </div>
       <button
         className="toggle-btn"
+        aria-label="Mark unread threads as read when opened"
+        aria-pressed={markReadOnOpen ?? "mixed"}
         onClick={() => setMarkReadOnOpen(!markReadOnOpen)}
       >
         <span
           className="toggle-btn-icon"
-          dangerouslySetInnerHTML={{
-            __html: ICONS[markReadOnOpen ? "checked" : "unchecked"],
-          }}
+          dangerouslySetInnerHTML={{ __html: ICONS[markReadIcon] }}
         />
         Mark Read
       </button>
@@ -502,6 +510,7 @@ function Row({ t }: { t: MailThread }) {
     setOpenThreadId,
     setAllThreads,
     markReadOnOpen,
+    setMarkReadOnOpen,
     mail,
   } = useAppContext();
   const [pendingAction, setPendingAction] = useState<
@@ -538,7 +547,16 @@ function Row({ t }: { t: MailThread }) {
     );
   }
 
-  function markAsReadSilently() {
+  function markReadAfterOpen() {
+    if (!t.isUnread || markReadOnOpen === false) return;
+    if (markReadOnOpen === null) {
+      const enabled = window.confirm(
+        "Automatically mark unread threads as read when you open them for this session?",
+      );
+      setMarkReadOnOpen(enabled);
+      if (!enabled) return;
+    }
+
     void mail.markThreadRead(t.id, true).catch(fail);
     setAllThreads((all) =>
       all.map((row) => (row.id === t.id ? { ...row, isUnread: false } : row)),
@@ -604,12 +622,7 @@ function Row({ t }: { t: MailThread }) {
         </span>
       </div>
       {isOpen ? (
-        <Messages
-          threadId={t.id}
-          onLoaded={() => {
-            if (markReadOnOpen && t.isUnread) markAsReadSilently();
-          }}
-        />
+        <Messages threadId={t.id} onLoaded={markReadAfterOpen} />
       ) : null}
     </>
   );
