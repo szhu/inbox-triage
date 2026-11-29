@@ -42,6 +42,19 @@ export const PAGE_HTML = `<!DOCTYPE html>
     #topbar h1 { font-size: 1.1rem; margin: 0 auto 0 0; }
     #body { display: flex; flex: 1; overflow: hidden; }
     #senders { width: clamp(200px, 33vw, 340px); overflow-y: auto; border-right: 1px solid #ddd; flex-shrink: 0; }
+    .sender-pane { display: flex; flex: none; flex-direction: column; }
+    .sender-pane #senders { flex: 1; padding-bottom: 0; }
+    .sender-footer {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.5rem 0.8rem;
+      padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px));
+      border-right: 1px solid #ddd;
+      border-top: 1px solid #ddd;
+      font-size: 0.85rem;
+    }
     #senders .sender-row { display: flex; align-items: center; padding: 0.5rem 0.8rem; font-size: 0.85rem; cursor: pointer; border-bottom: 1px solid #eee; white-space: nowrap; }
     #senders .sender-row:hover { background: #f5f5f5; }
     #senders .sender-row.selected { background: #e8f0fe; }

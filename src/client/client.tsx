@@ -18,8 +18,7 @@ import { sanitizeHtmlToString } from "./sanitizeHtml";
 interface InboxProps {
   mail: MailBackend;
   reload: () => void;
-  title?: string;
-  sessionAction?: React.ReactNode;
+  senderFooter?: React.ReactNode;
 }
 
 function runCancelable<T>(
@@ -57,7 +56,8 @@ const ICONS = {
     '<svg viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="12" rx="2" fill="none" stroke="currentColor"/></svg>',
 };
 
-interface AppState extends InboxProps {
+interface AppState {
+  mail: MailBackend;
   allThreads: MailThread[];
   setAllThreads: React.Dispatch<React.SetStateAction<MailThread[]>>;
   nextPage: PageCursor;
@@ -91,9 +91,11 @@ function useAppContext(): AppState {
 
 function AppProvider({
   children,
-  ...props
-}: InboxProps & { children: React.ReactNode }) {
-  const { mail } = props;
+  mail,
+}: {
+  children: React.ReactNode;
+  mail: MailBackend;
+}) {
   const [allThreads, setAllThreads] = useState<MailThread[]>([]);
   const [nextPage, setNextPage] = useState<PageCursor>(null);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -165,7 +167,7 @@ function AppProvider({
   return (
     <AppContext.Provider
       value={{
-        ...props,
+        mail,
         allThreads,
         setAllThreads,
         nextPage,
@@ -296,7 +298,36 @@ function IconButton({
   );
 }
 
-function Topbar() {
+export function InboxFrame({
+  reload,
+  toolbar,
+  children,
+}: {
+  reload: () => void;
+  toolbar?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <>
+      <div id="topbar">
+        <h1
+          id="app-title"
+          onDoubleClick={() => {
+            navigatingAway = true;
+            document.body.style.opacity = "0";
+            reload();
+          }}
+        >
+          Inbox Triage
+        </h1>
+        {toolbar}
+      </div>
+      <div id="body">{children}</div>
+    </>
+  );
+}
+
+function Toolbar() {
   const {
     refreshing,
     loadingMore,
@@ -305,22 +336,9 @@ function Topbar() {
     setMarkReadOnOpen,
     view,
     setView,
-    reload,
-    title,
-    sessionAction,
   } = useAppContext();
   return (
-    <div id="topbar">
-      <h1
-        id="app-title"
-        onDoubleClick={() => {
-          navigatingAway = true;
-          document.body.style.opacity = "0";
-          reload();
-        }}
-      >
-        {title ?? "Inbox Triage"}
-      </h1>
+    <>
       <div className="view-switch">
         <button
           className={"view-switch-option" + (view === "inbox" ? " on" : "")}
@@ -353,8 +371,7 @@ function Topbar() {
         pending={refreshing || loadingMore}
         onClick={refresh}
       />
-      {sessionAction}
-    </div>
+    </>
   );
 }
 
@@ -777,14 +794,20 @@ function Messages({
   );
 }
 
-export function Inbox(props: InboxProps) {
+export function Inbox({ mail, reload, senderFooter }: InboxProps) {
   return (
-    <AppProvider {...props}>
-      <Topbar />
-      <div id="body">
-        <SenderList />
+    <AppProvider mail={mail}>
+      <InboxFrame reload={reload} toolbar={<Toolbar />}>
+        {senderFooter ? (
+          <div className="sender-pane">
+            <SenderList />
+            <footer className="sender-footer">{senderFooter}</footer>
+          </div>
+        ) : (
+          <SenderList />
+        )}
         <ThreadRows />
-      </div>
+      </InboxFrame>
     </AppProvider>
   );
 }
