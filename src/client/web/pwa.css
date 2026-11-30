@@ -24,12 +24,14 @@ body {
 }
 
 .gmail-connection {
-  padding: 0.8rem;
-  padding-bottom: max(0.8rem, env(safe-area-inset-bottom, 0px));
+  width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
-.gmail-connection form {
-  max-width: 28rem;
+.gmail-connection input {
+  box-sizing: border-box;
+  width: 100%;
 }
 
 .gmail-connection details {

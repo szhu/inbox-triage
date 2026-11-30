@@ -32,6 +32,7 @@ export interface MailThread {
 export interface ThreadPage {
   threads: MailThread[];
   nextPage: PageCursor;
+  accountEmail?: string;
 }
 
 export interface MailBackend {

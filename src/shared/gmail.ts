@@ -27,6 +27,7 @@ export interface EncodedThreadPage {
     messages: EncodedMailMessage[];
   })[];
   nextPage: PageCursor;
+  accountEmail: string;
 }
 
 // An operation yields batches of Gmail requests so Apps Script can send them
@@ -51,10 +52,12 @@ export function* listThreads(
   if (view === "inbox") query += "&labelIds=INBOX";
   if (cursor !== null) query += "&pageToken=" + encodeURIComponent(cursor);
   const page = yield* request<GmailThreadList>(query);
-  const profile = yield* request<GmailProfile>(profileRequest.path);
+  const { emailAddress: accountEmail } = yield* request<GmailProfile>(
+    profileRequest.path,
+  );
   const ids = (page.threads ?? []).flatMap(({ id }) => (id ? [id] : []));
   const nextPage = page.nextPageToken ?? null;
-  if (ids.length === 0) return { threads: [], nextPage };
+  if (ids.length === 0) return { threads: [], nextPage, accountEmail };
 
   // Gmail recommends at most 50 requests per batch, so smaller batches leave headroom.
   // Batches of 50 full-thread reads have hit Gmail's concurrency limit.
@@ -69,10 +72,10 @@ export function* listThreads(
   for (const detail of details) {
     const thread = summarizeThread(detail);
     if (!thread) continue;
-    const messages = yield* readThreadMessages(detail, profile.emailAddress);
+    const messages = yield* readThreadMessages(detail, accountEmail);
     threads.push({ ...thread, messages });
   }
-  return { threads, nextPage };
+  return { threads, nextPage, accountEmail };
 }
 
 export function* getThreadMessages(id: string) {

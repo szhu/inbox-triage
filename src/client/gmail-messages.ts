@@ -32,6 +32,7 @@ export function decodeMessages(messages: EncodedMailMessage[]): MailMessage[] {
 export function decodeThreadPage(page: EncodedThreadPage): ThreadPage {
   return {
     nextPage: page.nextPage,
+    accountEmail: page.accountEmail,
     threads: page.threads.map((thread) => ({
       ...thread,
       messages: decodeMessages(thread.messages),

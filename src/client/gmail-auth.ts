@@ -69,7 +69,7 @@ export function disconnect() {
 }
 
 export function connect(clientId: string) {
-  return new Promise<void>((resolve, reject) => {
+  return new Promise<Access>((resolve, reject) => {
     if (!/^[\w-]+\.apps\.googleusercontent\.com$/.test(clientId)) {
       reject(new Error("Enter a Web application OAuth client ID."));
       return;
@@ -103,12 +103,13 @@ export function connect(clientId: string) {
             );
             return;
           }
-          saveAccess({
+          const nextAccess = {
             token: response.access_token,
             expiresAt: Date.now() + lifetime * 1000,
             clientId,
-          });
-          resolve();
+          };
+          saveAccess(nextAccess);
+          resolve(nextAccess);
         },
         error_callback(error) {
           reject(

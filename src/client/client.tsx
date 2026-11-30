@@ -17,6 +17,7 @@ import { sanitizeHtmlToString } from "./sanitizeHtml";
 
 interface InboxProps {
   mail: MailBackend;
+  mailAvailable?: boolean;
   reload: () => void;
   senderFooter?: React.ReactNode;
 }
@@ -60,6 +61,8 @@ const ICONS = {
 
 interface AppState {
   mail: MailBackend;
+  mailAvailable: boolean;
+  canChangeMail: boolean;
   allThreads: MailThread[];
   setAllThreads: React.Dispatch<React.SetStateAction<MailThread[]>>;
   nextPage: PageCursor;
@@ -94,14 +97,18 @@ function useAppContext(): AppState {
 function AppProvider({
   children,
   mail,
+  mailAvailable,
 }: {
   children: React.ReactNode;
   mail: MailBackend;
+  mailAvailable: boolean;
 }) {
   const [allThreads, setAllThreads] = useState<MailThread[]>([]);
   const [nextPage, setNextPage] = useState<PageCursor>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [mailReady, setMailReady] = useState(false);
+  const lastMailbox = useRef<string | undefined>(undefined);
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null);
   const [openThreadId, setOpenThreadId] = useState<string | null>(null);
   const [markReadOnOpen, setMarkReadOnOpen] = useState<boolean | null>(null);
@@ -142,13 +149,26 @@ function AppProvider({
   );
 
   const refresh = useCallback(() => {
+    if (!mailAvailable) {
+      setMailReady(false);
+      setRefreshing(false);
+      setLoadingMore(false);
+      return;
+    }
     const signal = startThreadListFetch();
     setNextPage(null);
     setRefreshing(true);
     runCancelable(
       mail.listThreads(view, null, signal),
       signal,
-      ({ threads, nextPage }) => {
+      ({ threads, nextPage, accountEmail }) => {
+        if (lastMailbox.current && lastMailbox.current !== accountEmail) {
+          messageCache.clear();
+          setSelectedGroup(null);
+          setOpenThreadId(null);
+        }
+        lastMailbox.current = accountEmail;
+        setMailReady(true);
         setRefreshing(false);
         cachePageMessages(threads);
         setAllThreads(threads);
@@ -159,7 +179,14 @@ function AppProvider({
         fail(error);
       },
     );
-  }, [mail, view, startThreadListFetch, cachePageMessages]);
+  }, [
+    mail,
+    mailAvailable,
+    view,
+    startThreadListFetch,
+    cachePageMessages,
+    messageCache,
+  ]);
 
   useEffect(() => {
     refresh();
@@ -170,6 +197,8 @@ function AppProvider({
     <AppContext.Provider
       value={{
         mail,
+        mailAvailable,
+        canChangeMail: mailAvailable && mailReady,
         allThreads,
         setAllThreads,
         nextPage,
@@ -269,7 +298,7 @@ function senderGroupSummary(threads: MailThread[]): {
 let navigatingAway = false;
 
 function fail(error: Error) {
-  if (navigatingAway) return;
+  if (navigatingAway || error?.name === "AbortError") return;
   alert(
     "Error: " +
       (error instanceof Error ? error.message : JSON.stringify(error)),
@@ -281,16 +310,19 @@ function IconButton({
   title,
   onClick,
   pending,
+  disabled,
 }: {
   icon: keyof typeof ICONS;
   title: string;
   onClick: (e: React.MouseEvent) => void;
   pending?: boolean;
+  disabled?: boolean;
 }) {
   return (
     <button
       className={"icon-btn" + (pending ? " pending" : "")}
       title={title}
+      disabled={disabled}
       onClick={(e) => {
         e.stopPropagation();
         onClick(e);
@@ -331,6 +363,7 @@ export function InboxFrame({
 
 function Toolbar() {
   const {
+    mailAvailable,
     refreshing,
     loadingMore,
     refresh,
@@ -350,12 +383,14 @@ function Toolbar() {
       <div className="view-switch">
         <button
           className={"view-switch-option" + (view === "inbox" ? " on" : "")}
+          disabled={!mailAvailable}
           onClick={() => setView("inbox")}
         >
           Inbox
         </button>
         <button
           className={"view-switch-option" + (view === "all" ? " on" : "")}
+          disabled={!mailAvailable}
           onClick={() => setView("all")}
         >
           All
@@ -363,6 +398,7 @@ function Toolbar() {
       </div>
       <button
         className="toggle-btn"
+        disabled={!mailAvailable}
         aria-label="Mark unread threads as read when opened"
         aria-pressed={markReadOnOpen ?? "mixed"}
         onClick={() => setMarkReadOnOpen(!markReadOnOpen)}
@@ -376,6 +412,7 @@ function Toolbar() {
       <IconButton
         icon="refresh"
         title="Refresh"
+        disabled={!mailAvailable}
         pending={refreshing || loadingMore}
         onClick={refresh}
       />
@@ -397,6 +434,7 @@ function SenderRow({
     setOpenThreadId,
     setAllThreads,
     mail,
+    canChangeMail,
   } = useAppContext();
   const [pending, setPending] = useState(false);
   const unread = threads.filter((t) => t.isUnread).length;
@@ -456,6 +494,7 @@ function SenderRow({
       <IconButton
         icon="archive"
         title="Archive all"
+        disabled={!canChangeMail}
         pending={pending}
         onClick={archiveSender}
       />
@@ -512,6 +551,7 @@ function Row({ t }: { t: MailThread }) {
     markReadOnOpen,
     setMarkReadOnOpen,
     mail,
+    canChangeMail,
   } = useAppContext();
   const [pendingAction, setPendingAction] = useState<
     "archive" | "read" | "star" | null
@@ -548,7 +588,7 @@ function Row({ t }: { t: MailThread }) {
   }
 
   function markReadAfterOpen() {
-    if (!t.isUnread || markReadOnOpen === false) return;
+    if (!canChangeMail || !t.isUnread || markReadOnOpen === false) return;
     if (markReadOnOpen === null) {
       const enabled = window.confirm(
         "Automatically mark unread threads as read when you open them for this session?",
@@ -604,18 +644,21 @@ function Row({ t }: { t: MailThread }) {
           <IconButton
             icon={t.archived ? "unarchive" : "archive"}
             title="Archive"
+            disabled={!canChangeMail}
             pending={pendingAction === "archive"}
             onClick={archiveOne}
           />
           <IconButton
             icon={t.isUnread ? "unread" : "read"}
             title="Toggle read"
+            disabled={!canChangeMail}
             pending={pendingAction === "read"}
             onClick={toggleThreadRead}
           />
           <IconButton
             icon={t.isStarred ? "star" : "unstar"}
             title="Toggle star"
+            disabled={!canChangeMail}
             pending={pendingAction === "star"}
             onClick={toggleThreadStarred}
           />
@@ -637,13 +680,14 @@ function ThreadRows() {
     setAllThreads,
     setNextPage,
     mail,
+    canChangeMail,
     view,
     startThreadListFetch,
     cachePageMessages,
   } = useAppContext();
 
   const loadMore = useCallback(() => {
-    if (loadingMore || nextPage === null) return;
+    if (!canChangeMail || loadingMore || nextPage === null) return;
     const signal = startThreadListFetch();
     setLoadingMore(true);
     runCancelable(
@@ -664,6 +708,7 @@ function ThreadRows() {
       },
     );
   }, [
+    canChangeMail,
     loadingMore,
     nextPage,
     mail,
@@ -691,7 +736,7 @@ function ThreadRows() {
           <button
             className="load-more-btn"
             onClick={loadMore}
-            disabled={loadingMore}
+            disabled={!canChangeMail || loadingMore}
           >
             {loadingMore ? "Loading…" : "Load more"}
           </button>
@@ -807,9 +852,14 @@ function Messages({
   );
 }
 
-export function Inbox({ mail, reload, senderFooter }: InboxProps) {
+export function Inbox({
+  mail,
+  mailAvailable = true,
+  reload,
+  senderFooter,
+}: InboxProps) {
   return (
-    <AppProvider mail={mail}>
+    <AppProvider mail={mail} mailAvailable={mailAvailable}>
       <InboxFrame reload={reload} toolbar={<Toolbar />}>
         {senderFooter ? (
           <div className="sender-pane">

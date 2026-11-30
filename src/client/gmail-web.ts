@@ -12,14 +12,14 @@ export const gmail = createGmailBackend(() => {
   const access = currentAccess();
   if (!access) {
     disconnect();
-    throw new Error("Reconnect Gmail to continue.");
+    throw new DOMException("Reconnect Gmail to continue.", "AbortError");
   }
   const { token } = access;
 
   return async (requests, signal) => {
     function checkConnection() {
       if (currentAccess() !== access)
-        throw new Error("The Gmail connection changed.");
+        throw new DOMException("The Gmail connection changed.", "AbortError");
     }
 
     async function send(url: string, contentType?: string, payload?: string) {
@@ -71,9 +71,7 @@ export const gmail = createGmailBackend(() => {
     } catch (error) {
       if (error instanceof GmailHttpError && error.status === 401) {
         disconnect();
-        throw new Error(
-          "Google authorization expired. Reconnect Gmail to continue.",
-        );
+        throw new DOMException("Reconnect Gmail to continue.", "AbortError");
       }
       throw error;
     }
