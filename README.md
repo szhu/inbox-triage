@@ -40,4 +40,4 @@ Vercel takes the build command and output directory from `vercel.json`. For Chat
 
 Enable the [Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com), set up [Google Auth](https://console.cloud.google.com/auth/overview), and create a [Web application OAuth client](https://console.cloud.google.com/auth/clients). Add the deployed site's origin under **Authorized JavaScript origins**. If the consent screen is in testing, add your account as a test user.
 
-Set `GOOGLE_OAUTH_CLIENT_ID` in the build environment, or enter the public client ID next to **Connect Gmail**. The browser reuses an unexpired access token when you reload the same tab.
+Set `GOOGLE_OAUTH_CLIENT_ID` in the build environment, or enter the public client ID next to **Connect Gmail**. The browser can reuse an unexpired access token across visits to the same site.

@@ -2,9 +2,11 @@ import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Inbox } from "./client";
 import {
+  accessStorageKey,
   connect,
   currentAccess,
   disconnect,
+  disconnectedAccessMarker,
   loadGoogleSignIn,
 } from "./gmail-auth";
 import { gmail } from "./gmail-web";
@@ -41,15 +43,32 @@ function Site() {
 
   useEffect(() => {
     const onDisconnect = () => setAccess(null);
+    function onStorage(event: StorageEvent) {
+      if (
+        event.storageArea !== window.localStorage ||
+        (event.key !== accessStorageKey && event.key !== null) ||
+        currentAccess()
+      )
+        return;
+      setAccess(null);
+      if (
+        event.newValue === null ||
+        event.newValue === disconnectedAccessMarker
+      )
+        setInboxVersion((version) => version + 1);
+    }
     window.addEventListener("inbox-triage:disconnected", onDisconnect);
-    return () =>
+    window.addEventListener("storage", onStorage);
+    return () => {
       window.removeEventListener("inbox-triage:disconnected", onDisconnect);
+      window.removeEventListener("storage", onStorage);
+    };
   }, []);
 
   useEffect(() => {
     if (!access) return;
     function checkExpiry() {
-      if (!currentAccess()) disconnect();
+      if (!currentAccess()) setAccess(null);
     }
     const timer = window.setTimeout(checkExpiry, access.expiresAt - Date.now());
     document.addEventListener("visibilitychange", checkExpiry);

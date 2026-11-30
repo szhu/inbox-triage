@@ -13,8 +13,11 @@ type OAuth = {
 };
 
 type Access = { token: string; expiresAt: number; clientId: string };
-const sessionKey = "inbox-triage:gmail";
-let access: Access | null = null;
+export const accessStorageKey = "inbox-triage:gmail";
+export const disconnectedAccessMarker = "null";
+const expiredAccessMarker = "expired";
+let access: Access | null | undefined;
+let storedAccess: string | null = null;
 let googleScript: Promise<void> | undefined;
 
 function googleOAuth() {
@@ -39,32 +42,94 @@ export function loadGoogleSignIn() {
   return googleScript;
 }
 
-function saveAccess(value: Access | null) {
+function saveAccess(
+  value: Access | null,
+  reason: "manual" | "expired" = "manual",
+) {
   access = value;
+  const record = value
+    ? JSON.stringify(value)
+    : reason === "expired"
+      ? expiredAccessMarker
+      : disconnectedAccessMarker;
   try {
-    if (value) sessionStorage.setItem(sessionKey, JSON.stringify(value));
-    else sessionStorage.removeItem(sessionKey);
+    localStorage.setItem(accessStorageKey, record);
+    storedAccess = record;
   } catch {
-    // Tab storage can be disabled. Keep access in memory in that case.
+    try {
+      sessionStorage.setItem(accessStorageKey, record);
+    } catch {
+      // Keep access in memory when browser storage is unavailable.
+    }
+    return;
+  }
+  clearTabToken();
+}
+
+function clearTabToken() {
+  try {
+    sessionStorage.removeItem(accessStorageKey);
+  } catch {
+    // Browser settings can block tab storage.
   }
 }
 
-export function currentAccess() {
-  if (!access) {
-    try {
-      access = JSON.parse(sessionStorage.getItem(sessionKey) ?? "null");
-    } catch {
-      saveAccess(null);
-    }
+function parseAccess(record: string | null): Access | null {
+  if (!record || record === expiredAccessMarker) return null;
+  try {
+    const value = JSON.parse(record);
+    if (
+      typeof value?.token === "string" &&
+      value.token &&
+      typeof value.clientId === "string" &&
+      Number.isFinite(value.expiresAt)
+    )
+      return value;
+  } catch {
+    // An unreadable record cannot be used to connect to Gmail.
   }
-
-  if (access?.token && access.expiresAt > Date.now()) return access;
-  saveAccess(null);
   return null;
 }
 
-export function disconnect() {
-  saveAccess(null);
+function loadAccess(): Access | null {
+  try {
+    storedAccess = localStorage.getItem(accessStorageKey);
+  } catch {
+    // Try tab storage when persistent storage is blocked.
+  }
+  // A saved sign-out or expiry takes precedence over an older tab's token.
+  if (storedAccess !== null) {
+    clearTabToken();
+    return parseAccess(storedAccess);
+  }
+  try {
+    const previous = parseAccess(sessionStorage.getItem(accessStorageKey));
+    if (previous && previous.expiresAt > Date.now()) {
+      saveAccess(previous);
+      return previous;
+    }
+  } catch {
+    // Tab storage is optional.
+  }
+  return null;
+}
+
+export function currentAccess() {
+  if (access === undefined) access = loadAccess();
+  try {
+    // Requests from an open inbox must stay bound to its original mailbox.
+    if (access && localStorage.getItem(accessStorageKey) !== storedAccess)
+      access = null;
+  } catch {
+    // The in-memory token remains available when storage is blocked.
+  }
+  if (access?.token && access.expiresAt > Date.now()) return access;
+  if (access) saveAccess(null, "expired");
+  return null;
+}
+
+export function disconnect(reason: "manual" | "expired" = "manual") {
+  if (reason === "manual" || currentAccess()) saveAccess(null, reason);
   window.dispatchEvent(new Event("inbox-triage:disconnected"));
 }
 

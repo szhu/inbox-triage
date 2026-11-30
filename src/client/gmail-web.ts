@@ -11,7 +11,7 @@ import { createGmailBackend } from "./gmail-client";
 export const gmail = createGmailBackend(() => {
   const access = currentAccess();
   if (!access) {
-    disconnect();
+    disconnect("expired");
     throw new DOMException("Reconnect Gmail to continue.", "AbortError");
   }
   const { token } = access;
@@ -70,7 +70,7 @@ export const gmail = createGmailBackend(() => {
       return results;
     } catch (error) {
       if (error instanceof GmailHttpError && error.status === 401) {
-        disconnect();
+        disconnect("expired");
         throw new DOMException("Reconnect Gmail to continue.", "AbortError");
       }
       throw error;
