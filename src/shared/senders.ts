@@ -1,5 +1,17 @@
+import type { MailThread } from "./mail";
 import { PUBLIC_EMAIL_PROVIDERS } from "./public-email-providers";
 import { PUBLIC_SUFFIXES } from "./public-suffixes";
+
+export type SenderGroupCriterion =
+  | { by: "domain"; domain: string }
+  | { by: "address"; address: string }
+  | { by: "mailingList"; mailingList: string };
+
+export interface SenderGroup {
+  id: string;
+  criterion: SenderGroupCriterion | null;
+  threads: MailThread[];
+}
 
 // Use the List-Post mailto address when Precedence is list. The address
 // groups messages from different posters on the same mailing list.
@@ -35,12 +47,16 @@ export function trimSenderDisplayName(
   );
 }
 
+function senderAddress(sender: string): string {
+  const bracketed = sender.match(/<([^>]+)>/);
+  return (bracketed ? bracketed[1] : sender).trim().toLowerCase();
+}
+
 // Groups a sender by organization: a public email address (gmail.com, etc.)
 // groups by its full address; anything else groups by "suffix + one label",
 // e.g. hello@x.y.example.com -> example.com, hello@x.y.example.co.uk -> example.co.uk.
 export function groupForSender(sender: string): string {
-  const bracketed = sender.match(/<([^>]+)>/);
-  const address = (bracketed ? bracketed[1] : sender).trim().toLowerCase();
+  const address = senderAddress(sender);
   const domain = address.split("@")[1];
   if (!domain) return address;
   if (PUBLIC_EMAIL_PROVIDERS.has(domain)) return address;
@@ -52,4 +68,32 @@ export function groupForSender(sender: string): string {
     }
   }
   return domain;
+}
+
+export function groupThreads(threads: MailThread[]): SenderGroup[] {
+  const groups = new Map<string, [MailThread, ...MailThread[]]>();
+  for (const thread of threads) {
+    const group = groups.get(thread.senderGroup);
+    if (group) group.push(thread);
+    else groups.set(thread.senderGroup, [thread]);
+  }
+
+  return Array.from(groups, ([id, threads]) => {
+    const first = threads[0];
+    let criterion: SenderGroupCriterion | null;
+    // A list and a sender can share a posting address but require different searches.
+    if (
+      !id ||
+      threads.some((thread) => thread.isMailingList !== first.isMailingList)
+    ) {
+      criterion = null;
+    } else if (first.isMailingList) {
+      criterion = { by: "mailingList", mailingList: first.listId };
+    } else if (id === senderAddress(first.sender)) {
+      criterion = { by: "address", address: id };
+    } else {
+      criterion = { by: "domain", domain: id };
+    }
+    return { id, criterion, threads };
+  });
 }

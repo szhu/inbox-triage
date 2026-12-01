@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -13,6 +14,7 @@ import type {
   MailView,
   PageCursor,
 } from "../shared/mail";
+import { groupThreads, type SenderGroup } from "../shared/senders";
 import { sanitizeHtmlToString } from "./sanitizeHtml";
 
 interface InboxProps {
@@ -64,6 +66,7 @@ interface AppState {
   mailAvailable: boolean;
   canChangeMail: boolean;
   allThreads: MailThread[];
+  senderGroups: SenderGroup[];
   setAllThreads: React.Dispatch<React.SetStateAction<MailThread[]>>;
   nextPage: PageCursor;
   setNextPage: (value: PageCursor) => void;
@@ -104,6 +107,7 @@ function AppProvider({
   mailAvailable: boolean;
 }) {
   const [allThreads, setAllThreads] = useState<MailThread[]>([]);
+  const senderGroups = useMemo(() => groupThreads(allThreads), [allThreads]);
   const [nextPage, setNextPage] = useState<PageCursor>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -200,6 +204,7 @@ function AppProvider({
         mailAvailable,
         canChangeMail: mailAvailable && mailReady,
         allThreads,
+        senderGroups,
         setAllThreads,
         nextPage,
         setNextPage,
@@ -503,14 +508,19 @@ function SenderRow({
 }
 
 function SenderList() {
-  const { allThreads, selectedGroup, setSelectedGroup, fetchThreadMessages } =
-    useAppContext();
-  const groups = [...new Set(allThreads.map((t) => t.senderGroup))];
+  const {
+    allThreads,
+    senderGroups,
+    selectedGroup,
+    setSelectedGroup,
+    fetchThreadMessages,
+  } = useAppContext();
+  const groupIds = senderGroups.map((group) => group.id);
 
   useEffect(() => {
-    if (selectedGroup && groups.includes(selectedGroup)) return;
-    if (groups.length > 0) setSelectedGroup(groups[0]);
-  }, [groups.join(",")]);
+    if (selectedGroup && groupIds.includes(selectedGroup)) return;
+    if (groupIds.length > 0) setSelectedGroup(groupIds[0]);
+  }, [groupIds.join(",")]);
 
   useEffect(() => {
     if (!selectedGroup) return;
@@ -531,12 +541,8 @@ function SenderList() {
 
   return (
     <div id="senders">
-      {groups.map((group) => (
-        <SenderRow
-          key={group}
-          group={group}
-          threads={allThreads.filter((t) => t.senderGroup === group)}
-        />
+      {senderGroups.map(({ id, threads }) => (
+        <SenderRow key={id} group={id} threads={threads} />
       ))}
       <LoadMoreThreads />
     </div>
