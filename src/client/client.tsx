@@ -94,7 +94,7 @@ interface AppState {
   allThreads: MailThread[];
   senderGroups: SenderGroup[];
   setAllThreads: React.Dispatch<React.SetStateAction<MailThread[]>>;
-  nextPage: PageCursor;
+  nextPage: PageCursor | undefined;
   fetchThreadMessages: (id: string) => Promise<MailMessage[]>;
   loadMore: (group?: SenderGroup) => void;
   senderPages: ReadonlyMap<string, PageCursor>;
@@ -138,7 +138,7 @@ function AppProvider({
 }) {
   const [allThreads, setAllThreads] = useState<MailThread[]>([]);
   const senderGroups = useMemo(() => groupThreads(allThreads), [allThreads]);
-  const [nextPage, setNextPage] = useState<PageCursor>(null);
+  const [nextPage, setNextPage] = useState<PageCursor>();
   const [senderPages, setSenderPages] = useState(new Map<string, PageCursor>());
   const [loadingPage, setLoadingPage] = useState<string | null>();
   const [refreshing, setRefreshing] = useState(false);
@@ -300,7 +300,7 @@ function AppProvider({
       return;
     }
     const signal = startThreadListFetch();
-    setNextPage(null);
+    setNextPage(undefined);
     setSenderPages(new Map());
     setRefreshing(true);
     runCancelable(
@@ -323,7 +323,12 @@ function AppProvider({
     if (!mailAvailable || !mailReady || refreshing || loadingPage !== undefined)
       return;
     const cursor = group ? senderPages.get(group.id) : nextPage;
-    if (cursor === null || (group && !group.criterion)) return;
+    if (
+      nextPage === null ||
+      cursor === null ||
+      (group ? !group.criterion : cursor === undefined)
+    )
+      return;
     const signal = startThreadListFetch();
     setLoadingPage(group?.id ?? null);
     runCancelable(
@@ -845,9 +850,10 @@ function LoadMoreThreads({ group }: { group?: SenderGroup }) {
     loadingPage,
   } = useAppContext();
   if (
-    group
+    nextPage === null ||
+    (group
       ? !group.criterion || senderPages.get(group.id) === null
-      : nextPage === null
+      : nextPage === undefined)
   )
     return null;
   const label = group ? "More from this sender" : "Load more threads";
@@ -894,7 +900,7 @@ function ThreadRows() {
 
   return (
     <div id="main">
-      <div id="threads" hidden={allThreads.length === 0 && nextPage === null}>
+      <div id="threads" hidden={allThreads.length === 0 && nextPage == null}>
         <div className="header">
           <span>Subject</span>
           <span>Date</span>
