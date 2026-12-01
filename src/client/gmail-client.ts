@@ -11,9 +11,9 @@ export function createGmailBackend(connect: () => GmailTransport): MailBackend {
   async function run<T>(
     operation: gmail.GmailOperation<T>,
     signal?: AbortSignal,
+    send = connect(),
   ): Promise<T> {
     signal?.throwIfAborted();
-    const send = connect();
     let step = operation.next();
     while (!step.done) {
       const responses = await send(step.value, signal);
@@ -24,9 +24,22 @@ export function createGmailBackend(connect: () => GmailTransport): MailBackend {
   }
 
   return {
-    async listThreads(view, cursor, signal) {
-      const page = await run(gmail.listThreads(view, cursor), signal);
-      return { ...page, threads: page.threads.map(decodeThread) };
+    async listThreads(view, cursor, signal, onAccount) {
+      signal?.throwIfAborted();
+      const send = connect();
+      const { references, accountEmail, nextPage } = await run(
+        gmail.listThreadReferences(view, cursor),
+        signal,
+        send,
+      );
+      if (!accountEmail) throw new Error("Gmail did not identify the mailbox.");
+      await onAccount?.(accountEmail);
+      const threads = await run(
+        gmail.readThreads(references.map(({ id }) => id)),
+        signal,
+        send,
+      );
+      return { accountEmail, nextPage, threads: threads.map(decodeThread) };
     },
     async getThread(id, signal) {
       const result = await run(gmail.getThread(id), signal);

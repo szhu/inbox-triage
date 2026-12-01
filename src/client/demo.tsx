@@ -1,6 +1,7 @@
 import { createRoot } from "react-dom/client";
 import type { MailBackend, ThreadRecord } from "../shared/mail";
 import { Inbox } from "./client";
+import { demoThreadCache } from "./thread-cache";
 
 const accountEmail = "demo@inbox.example";
 const threads: ThreadRecord[] = [
@@ -64,7 +65,9 @@ function setLabel(id: string, label: string, enabled: boolean) {
 
 const mail: MailBackend = {
   gmailLinks: false,
-  async listThreads(view, cursor, signal) {
+  async listThreads(view, cursor, signal, onAccount) {
+    signal?.throwIfAborted();
+    await onAccount?.(accountEmail);
     signal?.throwIfAborted();
     const visible = threads.filter(
       (item) =>
@@ -97,13 +100,21 @@ const mail: MailBackend = {
   },
 };
 
+const mailSession = new AbortController();
+
 function reload() {
-  window.location.reload();
+  mailSession.abort();
+  void demoThreadCache
+    .clearCachedThreads()
+    .finally(() => window.location.reload())
+    .catch(() => {});
 }
 
 createRoot(document.getElementById("app")!).render(
   <Inbox
     mail={mail}
+    mailSession={mailSession.signal}
+    cache={demoThreadCache}
     reload={reload}
     senderFooter={
       <>

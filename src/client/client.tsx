@@ -18,10 +18,14 @@ import type {
 } from "../shared/mail";
 import { groupThreads, type SenderGroup } from "../shared/senders";
 import { sanitizeHtmlToString } from "./sanitizeHtml";
+import { threadCache, type ThreadCache } from "./thread-cache";
 
 interface InboxProps {
   mail: MailBackend;
   mailAvailable?: boolean;
+  mailSession?: AbortSignal;
+  cache?: ThreadCache;
+  onAccount?: (accountEmail: string) => void;
   reload: () => void;
   senderFooter?: React.ReactNode;
 }
@@ -73,7 +77,10 @@ interface AppState {
   nextPage: PageCursor;
   setNextPage: (value: PageCursor) => void;
   fetchThreadMessages: (id: string) => Promise<MailMessage[]>;
-  presentPage: (page: ThreadPage) => MailThread[];
+  listPage: (
+    cursor: PageCursor,
+    signal: AbortSignal,
+  ) => Promise<{ threads: MailThread[]; nextPage: PageCursor }>;
   loadingMore: boolean;
   setLoadingMore: (value: boolean) => void;
   refreshing: boolean;
@@ -103,10 +110,16 @@ function AppProvider({
   children,
   mail,
   mailAvailable,
+  mailSession,
+  cache,
+  onAccount,
 }: {
   children: React.ReactNode;
   mail: MailBackend;
   mailAvailable: boolean;
+  mailSession?: AbortSignal;
+  cache: ThreadCache;
+  onAccount?: (accountEmail: string) => void;
 }) {
   const [allThreads, setAllThreads] = useState<MailThread[]>([]);
   const senderGroups = useMemo(() => groupThreads(allThreads), [allThreads]);
@@ -115,6 +128,8 @@ function AppProvider({
   const [refreshing, setRefreshing] = useState(false);
   const [mailReady, setMailReady] = useState(false);
   const lastMailbox = useRef<string | undefined>(undefined);
+  const hydratedMailbox = useRef<string | undefined>(undefined);
+  const mailboxReads = useRef(new AbortController());
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null);
   const [openThreadId, setOpenThreadId] = useState<string | null>(null);
   const [markReadOnOpen, setMarkReadOnOpen] = useState<boolean | null>(null);
@@ -126,8 +141,9 @@ function AppProvider({
     threadListAbortController.current = new AbortController();
     // An aborted Load more request leaves its loading flag for this call to clear.
     setLoadingMore(false);
-    return threadListAbortController.current.signal;
-  }, []);
+    const signal = threadListAbortController.current.signal;
+    return mailSession ? AbortSignal.any([signal, mailSession]) : signal;
+  }, [mailSession]);
 
   const messageCache = useRef(
     new Map<string, Promise<MailMessage[]>>(),
@@ -150,16 +166,24 @@ function AppProvider({
     (id: string) => {
       const cached = messageCache.get(id);
       if (cached) return cached;
+      const signal = mailSession
+        ? AbortSignal.any([mailSession, mailboxReads.current.signal])
+        : mailboxReads.current.signal;
       const request = mail
-        .getThread(id)
-        .then(({ thread, accountEmail }) =>
-          thread
-            ? presentMessages(
-                thread,
-                mail.gmailLinks === false ? "" : accountEmail,
-              )
-            : [],
-        )
+        .getThread(id, signal)
+        .then(({ thread, accountEmail }) => {
+          signal.throwIfAborted();
+          if (accountEmail !== lastMailbox.current)
+            throw new DOMException("The Gmail account changed.", "AbortError");
+          if (!thread) return [];
+          void cache
+            .saveCachedThreads(accountEmail, [thread], signal)
+            .catch(() => {});
+          return presentMessages(
+            thread,
+            mail.gmailLinks === false ? "" : accountEmail,
+          );
+        })
         .catch((error: unknown) => {
           if (messageCache.get(id) === request) messageCache.delete(id);
           throw error;
@@ -167,7 +191,62 @@ function AppProvider({
       messageCache.set(id, request);
       return request;
     },
-    [mail, messageCache],
+    [cache, mail, mailSession, messageCache],
+  );
+
+  const listPage = useCallback(
+    async (cursor: PageCursor, signal: AbortSignal) => {
+      const page = await mail.listThreads(
+        view,
+        cursor,
+        signal,
+        async (accountEmail) => {
+          signal.throwIfAborted();
+          if (lastMailbox.current && lastMailbox.current !== accountEmail) {
+            mailboxReads.current.abort();
+            mailboxReads.current = new AbortController();
+            messageCache.clear();
+            setSelectedGroup(null);
+            setOpenThreadId(null);
+            setMailReady(false);
+            setAllThreads([]);
+          }
+          lastMailbox.current = accountEmail;
+          onAccount?.(accountEmail);
+          if (hydratedMailbox.current === accountEmail) return;
+          // Missing or blocked storage leaves the ordinary Gmail load available.
+          const records = await cache
+            .loadCachedThreads(accountEmail, signal)
+            .catch(() => []);
+          signal.throwIfAborted();
+          hydratedMailbox.current = accountEmail;
+          const preview = records
+            .filter(
+              (record) =>
+                view === "all" ||
+                record.messages.some((message) =>
+                  message.labelIds.includes("INBOX"),
+                ),
+            )
+            .sort((a, b) => {
+              const first = a.messages[a.messages.length - 1]?.date ?? "";
+              const second = b.messages[b.messages.length - 1]?.date ?? "";
+              return second.localeCompare(first);
+            })
+            .slice(0, 50);
+          if (preview.length)
+            setAllThreads(
+              presentPage({ threads: preview, nextPage: null, accountEmail }),
+            );
+        },
+      );
+      signal.throwIfAborted();
+      void cache
+        .saveCachedThreads(page.accountEmail, page.threads, signal)
+        .catch(() => {});
+      return { threads: presentPage(page), nextPage: page.nextPage };
+    },
+    [cache, mail, messageCache, onAccount, presentPage, view],
   );
 
   const refresh = useCallback(() => {
@@ -181,19 +260,12 @@ function AppProvider({
     setNextPage(null);
     setRefreshing(true);
     runCancelable(
-      mail.listThreads(view, null, signal),
+      listPage(null, signal),
       signal,
-      (page) => {
-        const { nextPage, accountEmail } = page;
-        if (lastMailbox.current && lastMailbox.current !== accountEmail) {
-          messageCache.clear();
-          setSelectedGroup(null);
-          setOpenThreadId(null);
-        }
-        lastMailbox.current = accountEmail;
+      ({ threads, nextPage }) => {
         setMailReady(true);
         setRefreshing(false);
-        setAllThreads(presentPage(page));
+        setAllThreads(threads);
         setNextPage(nextPage);
       },
       (error: Error) => {
@@ -201,19 +273,13 @@ function AppProvider({
         fail(error);
       },
     );
-  }, [
-    mail,
-    mailAvailable,
-    view,
-    startThreadListFetch,
-    presentPage,
-    messageCache,
-  ]);
+  }, [mailAvailable, startThreadListFetch, listPage]);
 
   useEffect(() => {
     refresh();
     return () => threadListAbortController.current.abort();
   }, [refresh]);
+  useEffect(() => () => mailboxReads.current.abort(), []);
 
   return (
     <AppContext.Provider
@@ -227,7 +293,7 @@ function AppProvider({
         nextPage,
         setNextPage,
         fetchThreadMessages,
-        presentPage,
+        listPage,
         loadingMore,
         setLoadingMore,
         refreshing,
@@ -690,7 +756,11 @@ function Row({ t }: { t: MailThread }) {
         </span>
       </div>
       {isOpen ? (
-        <Messages threadId={t.id} onLoaded={markReadAfterOpen} />
+        <Messages
+          threadId={t.id}
+          threadMessages={t.messages}
+          onLoaded={markReadAfterOpen}
+        />
       ) : null}
     </>
   );
@@ -703,11 +773,9 @@ function LoadMoreThreads() {
     setLoadingMore,
     setAllThreads,
     setNextPage,
-    mail,
     canChangeMail,
-    view,
     startThreadListFetch,
-    presentPage,
+    listPage,
   } = useAppContext();
 
   const loadMore = useCallback(() => {
@@ -715,12 +783,11 @@ function LoadMoreThreads() {
     const signal = startThreadListFetch();
     setLoadingMore(true);
     runCancelable(
-      mail.listThreads(view, nextPage, signal),
+      listPage(nextPage, signal),
       signal,
-      (page) => {
+      ({ threads, nextPage }) => {
         setLoadingMore(false);
-        const threads = presentPage(page);
-        setNextPage(page.nextPage);
+        setNextPage(nextPage);
         setAllThreads((all) => {
           const seen = new Set(all.map((t) => t.id));
           return all.concat(threads.filter((t) => !seen.has(t.id)));
@@ -735,11 +802,9 @@ function LoadMoreThreads() {
     canChangeMail,
     loadingMore,
     nextPage,
-    mail,
     setNextPage,
-    view,
     startThreadListFetch,
-    presentPage,
+    listPage,
   ]);
 
   return nextPage === null ? null : (
@@ -812,16 +877,21 @@ function Message({ m }: { m: MailMessage }) {
 
 function Messages({
   threadId,
+  threadMessages,
   onLoaded,
 }: {
   threadId: string;
+  threadMessages?: MailMessage[];
   onLoaded: () => void;
 }) {
-  const { fetchThreadMessages } = useAppContext();
-  const [messages, setMessages] = useState<MailMessage[] | null>(null);
+  const { canChangeMail, fetchThreadMessages } = useAppContext();
+  const didLoad = useRef(false);
+  const [fetchedMessages, setMessages] = useState<MailMessage[] | null>(null);
+  const messages = threadMessages ?? fetchedMessages;
   const [error, setError] = useState("");
 
   useEffect(() => {
+    if (threadMessages) return;
     let active = true;
     setMessages(null);
     setError("");
@@ -837,14 +907,13 @@ function Messages({
     return () => {
       active = false;
     };
-  }, [threadId, fetchThreadMessages]);
+  }, [threadId, threadMessages, fetchThreadMessages]);
 
-  // Only fires while this component is mounted, i.e. while its thread is
-  // still open -- closing the thread before this fires (even if a fetch
-  // that was already in flight resolves afterward) means it never does.
   useEffect(() => {
-    if (messages !== null) onLoaded();
-  }, [messages]);
+    if (didLoad.current || messages === null || !canChangeMail) return;
+    didLoad.current = true;
+    onLoaded();
+  }, [canChangeMail, messages, onLoaded]);
 
   if (messages === null) {
     return (
@@ -885,11 +954,20 @@ function Messages({
 export function Inbox({
   mail,
   mailAvailable = true,
+  mailSession,
+  cache = threadCache,
+  onAccount,
   reload,
   senderFooter,
 }: InboxProps) {
   return (
-    <AppProvider mail={mail} mailAvailable={mailAvailable}>
+    <AppProvider
+      mail={mail}
+      mailAvailable={mailAvailable}
+      mailSession={mailSession}
+      cache={cache}
+      onAccount={onAccount}
+    >
       <InboxFrame reload={reload} toolbar={<Toolbar />}>
         {senderFooter ? (
           <div className="sender-pane">

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Inbox } from "./client";
 import {
@@ -10,6 +10,7 @@ import {
   loadGoogleSignIn,
 } from "./gmail-auth";
 import { gmail } from "./gmail-web";
+import { threadCache } from "./thread-cache";
 
 declare const GOOGLE_OAUTH_CLIENT_ID: string;
 const configuredId = GOOGLE_OAUTH_CLIENT_ID;
@@ -29,6 +30,7 @@ function Site() {
       : null;
   });
   const [inboxVersion, setInboxVersion] = useState(0);
+  const mailSession = useMemo(() => new AbortController(), [access]);
   const [ready, setReady] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState("");
@@ -42,7 +44,10 @@ function Site() {
   }, [access]);
 
   useEffect(() => {
-    const onDisconnect = () => setAccess(null);
+    const onDisconnect = () => {
+      mailSession.abort();
+      setAccess(null);
+    };
     function onStorage(event: StorageEvent) {
       if (
         event.storageArea !== window.localStorage ||
@@ -50,7 +55,7 @@ function Site() {
         currentAccess()
       )
         return;
-      setAccess(null);
+      onDisconnect();
       if (
         event.newValue === null ||
         event.newValue === disconnectedAccessMarker
@@ -63,7 +68,7 @@ function Site() {
       window.removeEventListener("inbox-triage:disconnected", onDisconnect);
       window.removeEventListener("storage", onStorage);
     };
-  }, []);
+  }, [mailSession]);
 
   useEffect(() => {
     if (!access) return;
@@ -83,6 +88,7 @@ function Site() {
       className="toggle-btn"
       onClick={() => {
         disconnect();
+        void threadCache.clearCachedThreads().catch(() => {});
         setInboxVersion((version) => version + 1);
       }}
     >
@@ -168,6 +174,7 @@ function Site() {
     <Inbox
       key={inboxVersion}
       mail={gmail}
+      mailSession={mailSession.signal}
       mailAvailable={access !== null}
       reload={reload}
       senderFooter={senderFooter}

@@ -9,13 +9,7 @@ import {
   type GmailThreadList,
   type LabelChange,
 } from "./gmail-data";
-import type {
-  MailView,
-  PageCursor,
-  ThreadDetails,
-  ThreadPage,
-  ThreadRecord,
-} from "./mail";
+import type { MailView, PageCursor, ThreadDetails, ThreadRecord } from "./mail";
 
 export const gmailOrigin = "https://gmail.googleapis.com";
 export const gmailUserPath = "/gmail/v1/users/me";
@@ -42,10 +36,7 @@ const threadRequest = (id: string) => ({
 const profileRequest = { path: "/profile?fields=emailAddress" };
 type GmailProfile = { emailAddress: string };
 
-export function* listThreads(
-  view: MailView,
-  cursor: PageCursor,
-): GmailOperation<ThreadPage<EncodedBody>> {
+export function* listThreadReferences(view: MailView, cursor: PageCursor) {
   let query = "/threads?maxResults=50";
   if (view === "inbox") query += "&labelIds=INBOX";
   if (cursor !== null) query += "&pageToken=" + encodeURIComponent(cursor);
@@ -53,10 +44,15 @@ export function* listThreads(
   const { emailAddress: accountEmail } = yield* request<GmailProfile>(
     profileRequest.path,
   );
-  const ids = (page.threads ?? []).flatMap(({ id }) => (id ? [id] : []));
-  const nextPage = page.nextPageToken ?? null;
-  if (ids.length === 0) return { threads: [], nextPage, accountEmail };
+  const references = (page.threads ?? []).flatMap(({ id, historyId }) =>
+    id ? [{ id, historyId }] : [],
+  );
+  return { references, nextPage: page.nextPageToken ?? null, accountEmail };
+}
 
+export function* readThreads(
+  ids: string[],
+): GmailOperation<ThreadRecord<EncodedBody>[]> {
   // Gmail recommends at most 50 requests per batch, so smaller batches leave headroom.
   // Batches of 50 full-thread reads have hit Gmail's concurrency limit.
   const batchSize = 20;
@@ -71,7 +67,7 @@ export function* listThreads(
     const thread = yield* readThread(detail);
     if (thread) threads.push(thread);
   }
-  return { threads, nextPage, accountEmail };
+  return threads;
 }
 
 export function* getThread(

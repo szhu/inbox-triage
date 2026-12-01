@@ -67,6 +67,7 @@ export interface MailBackend {
     view: MailView,
     cursor: PageCursor,
     signal?: AbortSignal,
+    onAccount?: (accountEmail: string) => void | Promise<void>,
   ): Promise<ThreadPage>;
   getThread(threadId: string, signal?: AbortSignal): Promise<ThreadDetails>;
   setThreadArchived(threadId: string, archived: boolean): Promise<void>;
