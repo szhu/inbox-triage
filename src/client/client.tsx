@@ -7,12 +7,14 @@ import {
   useRef,
   useState,
 } from "react";
+import { presentMessages, presentThread } from "../shared/gmail-data";
 import type {
   MailBackend,
   MailMessage,
   MailThread,
   MailView,
   PageCursor,
+  ThreadPage,
 } from "../shared/mail";
 import { groupThreads, type SenderGroup } from "../shared/senders";
 import { sanitizeHtmlToString } from "./sanitizeHtml";
@@ -71,7 +73,7 @@ interface AppState {
   nextPage: PageCursor;
   setNextPage: (value: PageCursor) => void;
   fetchThreadMessages: (id: string) => Promise<MailMessage[]>;
-  cachePageMessages: (threads: MailThread[]) => void;
+  presentPage: (page: ThreadPage) => MailThread[];
   loadingMore: boolean;
   setLoadingMore: (value: boolean) => void;
   refreshing: boolean;
@@ -130,22 +132,38 @@ function AppProvider({
   const messageCache = useRef(
     new Map<string, Promise<MailMessage[]>>(),
   ).current;
-  const cachePageMessages = useCallback(
-    (threads: MailThread[]) => {
+  const presentPage = useCallback(
+    (page: ThreadPage) => {
+      const userEmail = mail.gmailLinks === false ? "" : page.accountEmail;
+      const threads = page.threads.flatMap((record) => {
+        const thread = presentThread(record, userEmail);
+        return thread ? [thread] : [];
+      });
       for (const { id, messages } of threads) {
         if (messages) messageCache.set(id, Promise.resolve(messages));
       }
+      return threads;
     },
-    [messageCache],
+    [mail.gmailLinks, messageCache],
   );
   const fetchThreadMessages = useCallback(
     (id: string) => {
       const cached = messageCache.get(id);
       if (cached) return cached;
-      const request = mail.getThreadMessages(id).catch((error: unknown) => {
-        if (messageCache.get(id) === request) messageCache.delete(id);
-        throw error;
-      });
+      const request = mail
+        .getThread(id)
+        .then(({ thread, accountEmail }) =>
+          thread
+            ? presentMessages(
+                thread,
+                mail.gmailLinks === false ? "" : accountEmail,
+              )
+            : [],
+        )
+        .catch((error: unknown) => {
+          if (messageCache.get(id) === request) messageCache.delete(id);
+          throw error;
+        });
       messageCache.set(id, request);
       return request;
     },
@@ -165,7 +183,8 @@ function AppProvider({
     runCancelable(
       mail.listThreads(view, null, signal),
       signal,
-      ({ threads, nextPage, accountEmail }) => {
+      (page) => {
+        const { nextPage, accountEmail } = page;
         if (lastMailbox.current && lastMailbox.current !== accountEmail) {
           messageCache.clear();
           setSelectedGroup(null);
@@ -174,8 +193,7 @@ function AppProvider({
         lastMailbox.current = accountEmail;
         setMailReady(true);
         setRefreshing(false);
-        cachePageMessages(threads);
-        setAllThreads(threads);
+        setAllThreads(presentPage(page));
         setNextPage(nextPage);
       },
       (error: Error) => {
@@ -188,7 +206,7 @@ function AppProvider({
     mailAvailable,
     view,
     startThreadListFetch,
-    cachePageMessages,
+    presentPage,
     messageCache,
   ]);
 
@@ -209,7 +227,7 @@ function AppProvider({
         nextPage,
         setNextPage,
         fetchThreadMessages,
-        cachePageMessages,
+        presentPage,
         loadingMore,
         setLoadingMore,
         refreshing,
@@ -689,7 +707,7 @@ function LoadMoreThreads() {
     canChangeMail,
     view,
     startThreadListFetch,
-    cachePageMessages,
+    presentPage,
   } = useAppContext();
 
   const loadMore = useCallback(() => {
@@ -699,10 +717,10 @@ function LoadMoreThreads() {
     runCancelable(
       mail.listThreads(view, nextPage, signal),
       signal,
-      ({ threads, nextPage }) => {
+      (page) => {
         setLoadingMore(false);
-        cachePageMessages(threads);
-        setNextPage(nextPage);
+        const threads = presentPage(page);
+        setNextPage(page.nextPage);
         setAllThreads((all) => {
           const seen = new Set(all.map((t) => t.id));
           return all.concat(threads.filter((t) => !seen.has(t.id)));
@@ -721,7 +739,7 @@ function LoadMoreThreads() {
     setNextPage,
     view,
     startThreadListFetch,
-    cachePageMessages,
+    presentPage,
   ]);
 
   return nextPage === null ? null : (

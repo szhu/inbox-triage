@@ -1,8 +1,9 @@
 import { createRoot } from "react-dom/client";
-import type { MailBackend, MailThread } from "../shared/mail";
+import type { MailBackend, ThreadRecord } from "../shared/mail";
 import { Inbox } from "./client";
 
-const threads: MailThread[] = [
+const accountEmail = "demo@inbox.example";
+const threads: ThreadRecord[] = [
   ["Library", "New evening workshops", "library.example"],
   ["Code Workshop", "Version 2.9 is ready", "code.example"],
   ["Library", "Reading room hours", "library.example"],
@@ -12,68 +13,87 @@ const threads: MailThread[] = [
     "walking.example",
   ],
   ["Code Workshop", "November community roundup", "code.example"],
-].map(([senderName, subject, domain], index) => ({
-  id: "demo-" + index,
-  subject,
-  sender: senderName + " <news@" + domain + ">",
-  senderName,
-  senderGroup: domain,
-  isMailingList: false,
-  listId: "",
-  date: new Date(Date.UTC(2026, 10, 20 - index, 15)).toISOString(),
-  messageCount: 1,
-  isUnread: index < 3,
-  isStarred: index === 1,
-  archived: index === 4,
-}));
-
-function thread(id: string) {
-  const value = threads.find((item) => item.id === id);
-  if (!value) throw new Error("Demo thread not found.");
-  return value;
-}
-
-const mail: MailBackend = {
-  async listThreads(view, cursor, signal) {
-    signal?.throwIfAborted();
-    const visible = threads.filter((item) => view === "all" || !item.archived);
-    const start = Number(cursor ?? 0);
-    const end = start + 3;
-    return {
-      threads: visible.slice(start, end).map((item) => ({ ...item })),
-      nextPage: end < visible.length ? String(end) : null,
-    };
-  },
-  async getThreadMessages(id) {
-    const { sender, senderName, date, subject } = thread(id);
-    return [
+].map(([senderName, subject, domain], index) => {
+  const threadId = "demo-" + index;
+  const labelIds = [];
+  if (index !== 4) labelIds.push("INBOX");
+  if (index < 3) labelIds.push("UNREAD");
+  if (index === 1) labelIds.push("STARRED");
+  return {
+    threadId,
+    historyId: String(index + 1),
+    messages: [
       {
-        id,
-        from: sender,
-        fromName: senderName,
+        id: threadId,
+        from: senderName + " <news@" + domain + ">",
         to: "reader@inbox.example",
         cc: "",
         bcc: "",
-        date,
+        subject,
+        listPost: "",
+        precedence: "",
+        listId: "",
+        date: new Date(Date.UTC(2026, 10, 20 - index, 15)).toISOString(),
+        labelIds,
         body:
           "<p><strong>" +
           subject +
           "</strong></p><p>This is a sample inbox message.</p>",
-        userEmail: "",
       },
-    ];
+    ],
+  };
+});
+let historyId = threads.length;
+
+function thread(id: string) {
+  const value = threads.find((item) => item.threadId === id);
+  if (!value) throw new Error("Demo thread not found.");
+  return value;
+}
+
+function setLabel(id: string, label: string, enabled: boolean) {
+  const record = thread(id);
+  record.historyId = String(++historyId);
+  for (const message of record.messages) {
+    const labels = new Set(message.labelIds);
+    if (enabled) labels.add(label);
+    else labels.delete(label);
+    message.labelIds = [...labels];
+  }
+}
+
+const mail: MailBackend = {
+  gmailLinks: false,
+  async listThreads(view, cursor, signal) {
+    signal?.throwIfAborted();
+    const visible = threads.filter(
+      (item) =>
+        view === "all" ||
+        item.messages.some((message) => message.labelIds.includes("INBOX")),
+    );
+    const start = Number(cursor ?? 0);
+    const end = start + 3;
+    return {
+      threads: structuredClone(visible.slice(start, end)),
+      nextPage: end < visible.length ? String(end) : null,
+      accountEmail,
+    };
+  },
+  async getThread(id, signal) {
+    signal?.throwIfAborted();
+    return { thread: structuredClone(thread(id)), accountEmail };
   },
   async setThreadArchived(id, archived) {
-    thread(id).archived = archived;
+    setLabel(id, "INBOX", !archived);
   },
   async archiveThreads(ids) {
-    for (const id of ids) thread(id).archived = true;
+    for (const id of ids) setLabel(id, "INBOX", false);
   },
   async markThreadRead(id, read) {
-    thread(id).isUnread = !read;
+    setLabel(id, "UNREAD", !read);
   },
   async setThreadStarred(id, starred) {
-    thread(id).isStarred = starred;
+    setLabel(id, "STARRED", starred);
   },
 };
 

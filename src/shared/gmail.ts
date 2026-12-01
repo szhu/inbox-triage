@@ -4,13 +4,18 @@ import {
   messagePart,
   orderedMessages,
   partCharset,
-  summarizeThread,
-  type EncodedMailMessage,
+  type EncodedBody,
   type GmailThread,
   type GmailThreadList,
   type LabelChange,
 } from "./gmail-data";
-import type { MailThread, MailView, PageCursor } from "./mail";
+import type {
+  MailView,
+  PageCursor,
+  ThreadDetails,
+  ThreadPage,
+  ThreadRecord,
+} from "./mail";
 
 export const gmailOrigin = "https://gmail.googleapis.com";
 export const gmailUserPath = "/gmail/v1/users/me";
@@ -22,13 +27,6 @@ export interface GmailRequest {
 }
 
 export type GmailOperation<T> = Generator<GmailRequest[], T, unknown[]>;
-export interface EncodedThreadPage {
-  threads: (Omit<MailThread, "messages"> & {
-    messages: EncodedMailMessage[];
-  })[];
-  nextPage: PageCursor;
-  accountEmail: string;
-}
 
 // An operation yields batches of Gmail requests so Apps Script can send them
 // synchronously and the browser can await them.
@@ -47,7 +45,7 @@ type GmailProfile = { emailAddress: string };
 export function* listThreads(
   view: MailView,
   cursor: PageCursor,
-): GmailOperation<EncodedThreadPage> {
+): GmailOperation<ThreadPage<EncodedBody>> {
   let query = "/threads?maxResults=50";
   if (view === "inbox") query += "&labelIds=INBOX";
   if (cursor !== null) query += "&pageToken=" + encodeURIComponent(cursor);
@@ -68,25 +66,31 @@ export function* listThreads(
     const batch = (yield requests) as GmailThread[];
     details.push(...batch);
   }
-  const threads: EncodedThreadPage["threads"] = [];
+  const threads: ThreadRecord<EncodedBody>[] = [];
   for (const detail of details) {
-    const thread = summarizeThread(detail);
-    if (!thread) continue;
-    const messages = yield* readThreadMessages(detail, accountEmail);
-    threads.push({ ...thread, messages });
+    const thread = yield* readThread(detail);
+    if (thread) threads.push(thread);
   }
   return { threads, nextPage, accountEmail };
 }
 
-export function* getThreadMessages(id: string) {
+export function* getThread(
+  id: string,
+): GmailOperation<ThreadDetails<EncodedBody>> {
   const [thread, profile] = (yield [threadRequest(id), profileRequest]) as [
     GmailThread,
     GmailProfile,
   ];
-  return yield* readThreadMessages(thread, profile.emailAddress);
+  return {
+    thread: yield* readThread(thread),
+    accountEmail: profile.emailAddress,
+  };
 }
 
-function* readThreadMessages(thread: GmailThread, userEmail: string) {
+function* readThread(
+  thread: GmailThread,
+): GmailOperation<ThreadRecord<EncodedBody> | null> {
+  if (!thread.id || !thread.messages?.length) return null;
   const messages = [];
   for (const message of orderedMessages(thread)) {
     const part = messagePart(message);
@@ -103,7 +107,6 @@ function* readThreadMessages(thread: GmailThread, userEmail: string) {
     messages.push(
       messageDetails(
         message,
-        userEmail,
         data && part
           ? {
               data,
@@ -114,7 +117,7 @@ function* readThreadMessages(thread: GmailThread, userEmail: string) {
       ),
     );
   }
-  return messages;
+  return { threadId: thread.id, historyId: thread.historyId, messages };
 }
 
 function* modify(

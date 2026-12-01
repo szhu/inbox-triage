@@ -1,4 +1,9 @@
-import type { MailMessage, MailThread } from "./mail";
+import type {
+  MailMessage,
+  MailThread,
+  ThreadMessage,
+  ThreadRecord,
+} from "./mail";
 import {
   getMailingListInfo,
   groupForSender,
@@ -24,6 +29,7 @@ export interface GmailMessage {
 
 export interface GmailThread {
   id?: string;
+  historyId?: string;
   messages?: GmailMessage[];
 }
 
@@ -32,9 +38,8 @@ export interface GmailThreadList {
   nextPageToken?: string;
 }
 
-export interface EncodedMailMessage extends Omit<MailMessage, "body"> {
-  body: string | { data: string; charset: string; html: boolean };
-}
+export type EncodedBody =
+  string | { data: string; charset: string; html: boolean };
 
 export type LabelChange =
   { addLabelIds: string[] } | { removeLabelIds: string[] };
@@ -56,35 +61,51 @@ export function orderedMessages(thread: GmailThread) {
     .sort((a, b) => Number(a.internalDate ?? 0) - Number(b.internalDate ?? 0));
 }
 
-export function summarizeThread(
-  thread: GmailThread,
-): Omit<MailThread, "messages"> | null {
-  const messages = orderedMessages(thread);
+export function presentMessages(
+  thread: ThreadRecord,
+  accountEmail: string,
+): MailMessage[] {
+  return thread.messages.map(({ id, from, to, cc, bcc, date, body }) => ({
+    id,
+    from,
+    fromName: senderDisplayName(from),
+    to,
+    cc,
+    bcc,
+    date,
+    body,
+    userEmail: accountEmail,
+  }));
+}
+
+export function presentThread(
+  thread: ThreadRecord,
+  accountEmail: string,
+): MailThread | null {
+  const { messages } = thread;
   const first = messages[0];
   const last = messages[messages.length - 1];
-  if (!thread.id || !first || !last) return null;
+  if (!first || !last) return null;
 
-  const sender = header(last.payload, "from");
-  const list = getMailingListInfo(
-    header(first.payload, "list-post"),
-    header(first.payload, "precedence"),
-  );
+  const sender = last.from;
+  const list = getMailingListInfo(first.listPost, first.precedence);
   const senderGroup = list?.id ?? groupForSender(sender);
   const hasLabel = (label: string) =>
-    messages.some((message) => message.labelIds?.includes(label));
+    messages.some((message) => message.labelIds.includes(label));
   return {
-    id: thread.id,
-    subject: header(first.payload, "subject") || "(No subject)",
+    id: thread.threadId,
+    subject: first.subject || "(No subject)",
     sender,
     senderName: trimSenderDisplayName(senderDisplayName(sender), senderGroup),
     senderGroup,
     isMailingList: list !== null,
     listId: list?.id ?? "",
-    date: messageDate(last),
+    date: last.date,
     messageCount: messages.length,
     isUnread: hasLabel("UNREAD"),
     isStarred: hasLabel("STARRED"),
     archived: !hasLabel("INBOX"),
+    messages: presentMessages(thread, accountEmail),
   };
 }
 
@@ -122,20 +143,22 @@ export function partCharset(part: GmailPart) {
 
 export function messageDetails(
   message: GmailMessage,
-  userEmail: string,
-  body: EncodedMailMessage["body"],
-): EncodedMailMessage {
-  const from = header(message.payload, "from");
+  body: EncodedBody,
+): ThreadMessage<EncodedBody> {
+  const { payload } = message;
   return {
     id: message.id ?? "",
-    from,
-    fromName: senderDisplayName(from),
-    to: header(message.payload, "to"),
-    cc: header(message.payload, "cc"),
-    bcc: header(message.payload, "bcc"),
+    from: header(payload, "from"),
+    to: header(payload, "to"),
+    cc: header(payload, "cc"),
+    bcc: header(payload, "bcc"),
+    subject: header(payload, "subject"),
+    listPost: header(payload, "list-post"),
+    precedence: header(payload, "precedence"),
+    listId: header(payload, "list-id"),
     date: messageDate(message),
+    labelIds: message.labelIds ?? [],
     body,
-    userEmail,
   };
 }
 

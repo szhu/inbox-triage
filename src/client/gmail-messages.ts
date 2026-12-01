@@ -1,6 +1,5 @@
-import type { EncodedThreadPage } from "../shared/gmail";
-import type { EncodedMailMessage } from "../shared/gmail-data";
-import type { MailMessage, ThreadPage } from "../shared/mail";
+import type { EncodedBody } from "../shared/gmail-data";
+import type { ThreadRecord } from "../shared/mail";
 
 function decodeBody(data: string, charset: string) {
   const binary = atob(data.replace(/-/g, "+").replace(/_/g, "/"));
@@ -20,22 +19,14 @@ function textAsHtml(text: string) {
     .replace(/\r?\n/g, "<br>");
 }
 
-export function decodeMessages(messages: EncodedMailMessage[]): MailMessage[] {
-  return messages.map((message) => {
-    const { body } = message;
-    if (typeof body === "string") return { ...message, body: textAsHtml(body) };
-    const text = decodeBody(body.data, body.charset);
-    return { ...message, body: body.html ? text : textAsHtml(text) };
-  });
-}
-
-export function decodeThreadPage(page: EncodedThreadPage): ThreadPage {
+export function decodeThread(record: ThreadRecord<EncodedBody>): ThreadRecord {
   return {
-    nextPage: page.nextPage,
-    accountEmail: page.accountEmail,
-    threads: page.threads.map((thread) => ({
-      ...thread,
-      messages: decodeMessages(thread.messages),
-    })),
+    ...record,
+    messages: record.messages.map(({ body, ...message }) => {
+      if (typeof body === "string")
+        return { ...message, body: textAsHtml(body) };
+      const text = decodeBody(body.data, body.charset);
+      return { ...message, body: body.html ? text : textAsHtml(text) };
+    }),
   };
 }
