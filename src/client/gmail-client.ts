@@ -24,16 +24,16 @@ export function createGmailBackend(connect: () => GmailTransport): MailBackend {
   }
 
   return {
-    async listThreads(view, cursor, signal, onAccount) {
+    async listThreads(view, cursor, signal, options) {
       signal?.throwIfAborted();
       const send = connect();
       const { references, accountEmail, nextPage } = await run(
-        gmail.listThreadReferences(view, cursor),
+        gmail.listThreadReferences(view, cursor, options?.criterion),
         signal,
         send,
       );
       if (!accountEmail) throw new Error("Gmail did not identify the mailbox.");
-      await onAccount?.(accountEmail);
+      await options?.onAccount?.(accountEmail);
       const threads = await run(
         gmail.readThreads(references.map(({ id }) => id)),
         signal,

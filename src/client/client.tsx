@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -16,7 +17,12 @@ import type {
   PageCursor,
   ThreadPage,
 } from "../shared/mail";
-import { groupThreads, type SenderGroup } from "../shared/senders";
+import {
+  groupThreads,
+  matchesSenderGroup,
+  type SenderGroup,
+  type SenderGroupCriterion,
+} from "../shared/senders";
 import { sanitizeHtmlToString } from "./sanitizeHtml";
 import { threadCache, type ThreadCache } from "./thread-cache";
 
@@ -75,14 +81,10 @@ interface AppState {
   senderGroups: SenderGroup[];
   setAllThreads: React.Dispatch<React.SetStateAction<MailThread[]>>;
   nextPage: PageCursor;
-  setNextPage: (value: PageCursor) => void;
   fetchThreadMessages: (id: string) => Promise<MailMessage[]>;
-  listPage: (
-    cursor: PageCursor,
-    signal: AbortSignal,
-  ) => Promise<{ threads: MailThread[]; nextPage: PageCursor }>;
-  loadingMore: boolean;
-  setLoadingMore: (value: boolean) => void;
+  loadMore: (group?: SenderGroup) => void;
+  senderPages: ReadonlyMap<string, PageCursor>;
+  loadingPage: string | null | undefined;
   refreshing: boolean;
   selectedGroup: string | null;
   setSelectedGroup: (group: string | null) => void;
@@ -93,9 +95,6 @@ interface AppState {
   setMarkReadOnOpen: (value: boolean) => void;
   view: MailView;
   setView: (view: MailView) => void;
-  // Gives refresh and Load more a fresh signal so the inbox can discard
-  // results from an older list request.
-  startThreadListFetch: () => AbortSignal;
 }
 
 const AppContext = createContext<AppState | null>(null);
@@ -124,7 +123,8 @@ function AppProvider({
   const [allThreads, setAllThreads] = useState<MailThread[]>([]);
   const senderGroups = useMemo(() => groupThreads(allThreads), [allThreads]);
   const [nextPage, setNextPage] = useState<PageCursor>(null);
-  const [loadingMore, setLoadingMore] = useState(false);
+  const [senderPages, setSenderPages] = useState(new Map<string, PageCursor>());
+  const [loadingPage, setLoadingPage] = useState<string | null>();
   const [refreshing, setRefreshing] = useState(false);
   const [mailReady, setMailReady] = useState(false);
   const lastMailbox = useRef<string | undefined>(undefined);
@@ -139,8 +139,7 @@ function AppProvider({
   const startThreadListFetch = useCallback(() => {
     threadListAbortController.current.abort();
     threadListAbortController.current = new AbortController();
-    // An aborted Load more request leaves its loading flag for this call to clear.
-    setLoadingMore(false);
+    setLoadingPage(undefined);
     const signal = threadListAbortController.current.signal;
     return mailSession ? AbortSignal.any([signal, mailSession]) : signal;
   }, [mailSession]);
@@ -149,11 +148,13 @@ function AppProvider({
     new Map<string, Promise<MailMessage[]>>(),
   ).current;
   const presentPage = useCallback(
-    (page: ThreadPage) => {
+    (page: ThreadPage, criterion?: SenderGroupCriterion) => {
       const userEmail = mail.gmailLinks === false ? "" : page.accountEmail;
       const threads = page.threads.flatMap((record) => {
         const thread = presentThread(record, userEmail);
-        return thread ? [thread] : [];
+        return thread && (!criterion || matchesSenderGroup(thread, criterion))
+          ? [thread]
+          : [];
       });
       for (const { id, messages } of threads) {
         if (messages) messageCache.set(id, Promise.resolve(messages));
@@ -195,12 +196,14 @@ function AppProvider({
   );
 
   const listPage = useCallback(
-    async (cursor: PageCursor, signal: AbortSignal) => {
-      const page = await mail.listThreads(
-        view,
-        cursor,
-        signal,
-        async (accountEmail) => {
+    async (
+      cursor: PageCursor,
+      signal: AbortSignal,
+      criterion?: SenderGroupCriterion,
+    ) => {
+      const page = await mail.listThreads(view, cursor, signal, {
+        criterion,
+        onAccount: async (accountEmail) => {
           signal.throwIfAborted();
           if (lastMailbox.current && lastMailbox.current !== accountEmail) {
             mailboxReads.current.abort();
@@ -239,12 +242,21 @@ function AppProvider({
               presentPage({ threads: preview, nextPage: null, accountEmail }),
             );
         },
-      );
+      });
       signal.throwIfAborted();
+      const threads = presentPage(page, criterion);
+      const matchingIds =
+        criterion && new Set(threads.map((thread) => thread.id));
       void cache
-        .saveCachedThreads(page.accountEmail, page.threads, signal)
+        .saveCachedThreads(
+          page.accountEmail,
+          matchingIds
+            ? page.threads.filter((thread) => matchingIds.has(thread.threadId))
+            : page.threads,
+          signal,
+        )
         .catch(() => {});
-      return { threads: presentPage(page), nextPage: page.nextPage };
+      return { threads, nextPage: page.nextPage };
     },
     [cache, mail, messageCache, onAccount, presentPage, view],
   );
@@ -253,11 +265,12 @@ function AppProvider({
     if (!mailAvailable) {
       setMailReady(false);
       setRefreshing(false);
-      setLoadingMore(false);
+      setLoadingPage(undefined);
       return;
     }
     const signal = startThreadListFetch();
     setNextPage(null);
+    setSenderPages(new Map());
     setRefreshing(true);
     runCancelable(
       listPage(null, signal),
@@ -275,6 +288,33 @@ function AppProvider({
     );
   }, [mailAvailable, startThreadListFetch, listPage]);
 
+  function loadMore(group?: SenderGroup) {
+    if (!mailAvailable || !mailReady || refreshing || loadingPage !== undefined)
+      return;
+    const cursor = group ? senderPages.get(group.id) : nextPage;
+    if (cursor === null || (group && !group.criterion)) return;
+    const signal = startThreadListFetch();
+    setLoadingPage(group?.id ?? null);
+    runCancelable(
+      listPage(cursor ?? null, signal, group?.criterion ?? undefined),
+      signal,
+      ({ threads, nextPage }) => {
+        setLoadingPage(undefined);
+        if (group)
+          setSenderPages((pages) => new Map(pages).set(group.id, nextPage));
+        else setNextPage(nextPage);
+        setAllThreads((all) => {
+          const seen = new Set(all.map((thread) => thread.id));
+          return all.concat(threads.filter((thread) => !seen.has(thread.id)));
+        });
+      },
+      (error: Error) => {
+        setLoadingPage(undefined);
+        fail(error);
+      },
+    );
+  }
+
   useEffect(() => {
     refresh();
     return () => threadListAbortController.current.abort();
@@ -291,11 +331,10 @@ function AppProvider({
         senderGroups,
         setAllThreads,
         nextPage,
-        setNextPage,
         fetchThreadMessages,
-        listPage,
-        loadingMore,
-        setLoadingMore,
+        loadMore,
+        senderPages,
+        loadingPage,
         refreshing,
         selectedGroup,
         setSelectedGroup,
@@ -306,7 +345,6 @@ function AppProvider({
         setMarkReadOnOpen,
         view,
         setView,
-        startThreadListFetch,
       }}
     >
       {children}
@@ -454,7 +492,7 @@ function Toolbar() {
   const {
     mailAvailable,
     refreshing,
-    loadingMore,
+    loadingPage,
     refresh,
     markReadOnOpen,
     setMarkReadOnOpen,
@@ -502,7 +540,7 @@ function Toolbar() {
         icon="refresh"
         title="Refresh"
         disabled={!mailAvailable}
-        pending={refreshing || loadingMore}
+        pending={refreshing || loadingPage !== undefined}
         onClick={refresh}
       />
     </>
@@ -766,61 +804,62 @@ function Row({ t }: { t: MailThread }) {
   );
 }
 
-function LoadMoreThreads() {
+function LoadMoreThreads({ group }: { group?: SenderGroup }) {
   const {
     nextPage,
-    loadingMore,
-    setLoadingMore,
-    setAllThreads,
-    setNextPage,
     canChangeMail,
-    startThreadListFetch,
-    listPage,
+    refreshing,
+    loadMore,
+    senderPages,
+    loadingPage,
   } = useAppContext();
-
-  const loadMore = useCallback(() => {
-    if (!canChangeMail || loadingMore || nextPage === null) return;
-    const signal = startThreadListFetch();
-    setLoadingMore(true);
-    runCancelable(
-      listPage(nextPage, signal),
-      signal,
-      ({ threads, nextPage }) => {
-        setLoadingMore(false);
-        setNextPage(nextPage);
-        setAllThreads((all) => {
-          const seen = new Set(all.map((t) => t.id));
-          return all.concat(threads.filter((t) => !seen.has(t.id)));
-        });
-      },
-      (error: Error) => {
-        setLoadingMore(false);
-        fail(error);
-      },
-    );
-  }, [
-    canChangeMail,
-    loadingMore,
-    nextPage,
-    setNextPage,
-    startThreadListFetch,
-    listPage,
-  ]);
-
-  return nextPage === null ? null : (
+  if (
+    group
+      ? !group.criterion || senderPages.get(group.id) === null
+      : nextPage === null
+  )
+    return null;
+  const label = group ? "More from this sender" : "Load more threads";
+  const loading = loadingPage === (group?.id ?? null);
+  return (
     <button
       type="button"
       className="load-more-btn"
-      onClick={loadMore}
-      disabled={!canChangeMail || loadingMore}
+      onClick={() => loadMore(group)}
+      disabled={!canChangeMail || refreshing || loadingPage !== undefined}
     >
-      {loadingMore ? "Loading…" : "Load more threads"}
+      {loading ? "Loading…" : label}
     </button>
   );
 }
 
 function ThreadRows() {
-  const { allThreads, nextPage } = useAppContext();
+  const { allThreads, nextPage, openThreadId, selectedGroup, senderGroups } =
+    useAppContext();
+  const group = senderGroups.find(({ id }) => id === selectedGroup);
+  const rows = useRef<HTMLDivElement>(null);
+  const threads = useMemo(
+    () => [...allThreads].sort((a, b) => b.date.localeCompare(a.date)),
+    [allThreads],
+  );
+
+  useLayoutEffect(() => {
+    const container = rows.current;
+    const row =
+      container?.querySelector("[data-thread-id]:not(.hidden-row, .open)") ??
+      container?.querySelector("[data-thread-id]:not(.hidden-row)");
+    if (!group || !container || !row) return;
+
+    const matchRowHeight = () =>
+      container.style.setProperty(
+        "--pager-row-height",
+        `${row.getBoundingClientRect().height}px`,
+      );
+    matchRowHeight();
+    const observer = new ResizeObserver(matchRowHeight);
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, [group, openThreadId]);
 
   return (
     <div id="main">
@@ -831,10 +870,11 @@ function ThreadRows() {
           <span>#</span>
           <span></span>
         </div>
-        <div className="rows">
-          {allThreads.map((t) => (
+        <div className="rows" ref={rows}>
+          {threads.map((t) => (
             <Row key={t.id} t={t} />
           ))}
+          {group && <LoadMoreThreads group={group} />}
         </div>
       </div>
     </div>

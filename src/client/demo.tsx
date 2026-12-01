@@ -1,5 +1,7 @@
 import { createRoot } from "react-dom/client";
+import { presentThread } from "../shared/gmail-data";
 import type { MailBackend, ThreadRecord } from "../shared/mail";
+import { matchesSenderGroup } from "../shared/senders";
 import { Inbox } from "./client";
 import { demoThreadCache } from "./thread-cache";
 
@@ -14,6 +16,7 @@ const threads: ThreadRecord[] = [
     "walking.example",
   ],
   ["Code Workshop", "November community roundup", "code.example"],
+  ["Library", "October reading group picks", "library.example"],
 ].map(([senderName, subject, domain], index) => {
   const threadId = "demo-" + index;
   const labelIds = [];
@@ -65,15 +68,19 @@ function setLabel(id: string, label: string, enabled: boolean) {
 
 const mail: MailBackend = {
   gmailLinks: false,
-  async listThreads(view, cursor, signal, onAccount) {
+  async listThreads(view, cursor, signal, options) {
     signal?.throwIfAborted();
-    await onAccount?.(accountEmail);
+    await options?.onAccount?.(accountEmail);
     signal?.throwIfAborted();
-    const visible = threads.filter(
-      (item) =>
-        view === "all" ||
-        item.messages.some((message) => message.labelIds.includes("INBOX")),
-    );
+    const criterion = options?.criterion;
+    const visible = threads.filter((item) => {
+      const thread = presentThread(item, "");
+      return (
+        thread &&
+        (view === "all" || !thread.archived) &&
+        (!criterion || matchesSenderGroup(thread, criterion))
+      );
+    });
     const start = Number(cursor ?? 0);
     const end = start + 3;
     return {

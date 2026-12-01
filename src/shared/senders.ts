@@ -13,6 +13,27 @@ export interface SenderGroup {
   threads: MailThread[];
 }
 
+export function senderGroupValue(criterion: SenderGroupCriterion) {
+  switch (criterion.by) {
+    case "domain":
+      return criterion.domain;
+    case "address":
+      return criterion.address;
+    case "mailingList":
+      return criterion.mailingList;
+  }
+}
+
+export function matchesSenderGroup(
+  thread: MailThread,
+  criterion: SenderGroupCriterion,
+) {
+  return (
+    thread.senderGroup === senderGroupValue(criterion) &&
+    thread.isMailingList === (criterion.by === "mailingList")
+  );
+}
+
 // Use the List-Post mailto address when Precedence is list. The address
 // groups messages from different posters on the same mailing list.
 export function getMailingListInfo(listPost: string, precedence: string) {

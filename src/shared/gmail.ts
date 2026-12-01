@@ -10,6 +10,7 @@ import {
   type LabelChange,
 } from "./gmail-data";
 import type { MailView, PageCursor, ThreadDetails, ThreadRecord } from "./mail";
+import { senderGroupValue, type SenderGroupCriterion } from "./senders";
 
 export const gmailOrigin = "https://gmail.googleapis.com";
 export const gmailUserPath = "/gmail/v1/users/me";
@@ -36,10 +37,22 @@ const threadRequest = (id: string) => ({
 const profileRequest = { path: "/profile?fields=emailAddress" };
 type GmailProfile = { emailAddress: string };
 
-export function* listThreadReferences(view: MailView, cursor: PageCursor) {
+export function* listThreadReferences(
+  view: MailView,
+  cursor: PageCursor,
+  criterion?: SenderGroupCriterion,
+) {
   let query = "/threads?maxResults=50";
   if (view === "inbox") query += "&labelIds=INBOX";
   if (cursor !== null) query += "&pageToken=" + encodeURIComponent(cursor);
+  if (criterion) {
+    const operator = criterion.by === "mailingList" ? "list" : "from";
+    const value = senderGroupValue(criterion);
+    const term = /^[a-z0-9_.@+-]+$/i.test(value)
+      ? value
+      : `"${value.replace(/["\\]/g, "\\$&")}"`;
+    query += "&q=" + encodeURIComponent(`${operator}:${term}`);
+  }
   const page = yield* request<GmailThreadList>(query);
   const { emailAddress: accountEmail } = yield* request<GmailProfile>(
     profileRequest.path,

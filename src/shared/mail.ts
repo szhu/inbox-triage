@@ -1,3 +1,5 @@
+import type { SenderGroupCriterion } from "./senders";
+
 export type MailView = "inbox" | "all";
 export type PageCursor = string | null;
 
@@ -61,13 +63,18 @@ export interface ThreadDetails<Body = string> {
   accountEmail: string;
 }
 
+export interface ListThreadsOptions {
+  onAccount?: (accountEmail: string) => void | Promise<void>;
+  criterion?: SenderGroupCriterion;
+}
+
 export interface MailBackend {
   gmailLinks?: false;
   listThreads(
     view: MailView,
     cursor: PageCursor,
     signal?: AbortSignal,
-    onAccount?: (accountEmail: string) => void | Promise<void>,
+    options?: ListThreadsOptions,
   ): Promise<ThreadPage>;
   getThread(threadId: string, signal?: AbortSignal): Promise<ThreadDetails>;
   setThreadArchived(threadId: string, archived: boolean): Promise<void>;

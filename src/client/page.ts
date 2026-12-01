@@ -73,10 +73,14 @@ export const PAGE_HTML = `<!DOCTYPE html>
     #senders { padding-bottom: env(safe-area-inset-bottom, 0px); }
     #threads .rows { padding-bottom: env(safe-area-inset-bottom, 0px); }
     .load-more-btn { display: block; width: 100%; border: 0; border-radius: 0; background: #fff; font: inherit; text-align: center; cursor: pointer; }
-    #senders .sender-name, .load-more-btn { color: #666; font-size: 0.8rem; }
+    #senders .sender-name, #threads .date, .load-more-btn { color: #666; font-size: 0.8rem; }
     @media (hover: hover) { .load-more-btn:hover:not(:disabled) { background: #f5f5f5; } }
     .load-more-btn:disabled { cursor: default; color: #999; }
     #threads .header { display: none; }
+    #threads { --thread-row-height: 3.375rem; }
+    #threads :is(.row:not(.messages-row), .load-more-btn) { box-sizing: border-box; padding: 0.4rem 0.8rem; border-bottom: 1px solid #ddd; }
+    #threads .row:not(.messages-row) { min-height: var(--thread-row-height); }
+    #threads .load-more-btn { min-height: var(--pager-row-height, var(--thread-row-height)); }
     #threads .row {
       display: grid;
       grid-template-columns: 1fr auto;
@@ -97,7 +101,7 @@ export const PAGE_HTML = `<!DOCTYPE html>
     #threads .row:not(.messages-row).open { background: #e8f0fe; }
     #threads .subject { grid-area: subject; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     #threads .row.open .subject { overflow: visible; text-overflow: clip; white-space: normal; }
-    #threads .date { grid-area: date; color: #666; font-size: 0.8rem; align-self: center; }
+    #threads .date { grid-area: date; align-self: center; }
     #threads .count { display: none; }
     #threads .actions { grid-area: actions; white-space: nowrap; }
     #threads .actions .icon-btn + .icon-btn { margin-left: 0.3rem; }
@@ -115,6 +119,7 @@ export const PAGE_HTML = `<!DOCTYPE html>
     .message-body ul, .message-body ol { margin: 0; }
     .open-in-gmail { margin: 0 0.8rem; font-size: 0.8rem; color: #1a73e8; }
     @media (min-width: 700px) {
+      #threads { --thread-row-height: 2.5rem; }
       #threads .header {
         display: grid;
         grid-template-columns: 1fr 7rem 2.5rem 6.5rem;

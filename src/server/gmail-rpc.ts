@@ -5,6 +5,8 @@ const segment = "(?:[a-z0-9_.~!()*'-]|%[0-9a-f]{2})+";
 const readPath = new RegExp(
   "^(?:/threads\\?maxResults=50(?:&labelIds=INBOX)?(?:&pageToken=" +
     segment +
+    ")?(?:&q=" +
+    segment +
     ")?|/profile\\?fields=emailAddress|/threads/" +
     segment +
     "\\?format=full|/messages/" +
