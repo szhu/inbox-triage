@@ -46,13 +46,18 @@ function readRow(store: IDBObjectStore, key: IDBValidKey) {
 }
 
 function createThreadCache(withStore: typeof withInboxStore) {
-  async function loadCachedThreads(accountEmail: string, signal?: AbortSignal) {
+  async function loadCachedThreads(
+    accountEmail: string,
+    signal?: AbortSignal,
+    checkSession?: () => void,
+  ) {
     const keys = accountKeys(accountEmail);
     const cutoff = Date.now() - retentionMs;
     await withStore(
       threadsStore,
       "readwrite",
       (store) => {
+        checkSession?.();
         store.delete(IDBKeyRange.upperBound(keys.lower, true));
         store.delete(IDBKeyRange.lowerBound(keys.upper, true));
         return scan(
@@ -108,6 +113,7 @@ function createThreadCache(withStore: typeof withInboxStore) {
     accountEmail: string,
     threads: ThreadRecord[],
     signal?: AbortSignal,
+    checkSession?: () => void,
   ) {
     if (threads.length === 0) return;
     const lastConfirmedAt = Date.now();
@@ -117,6 +123,7 @@ function createThreadCache(withStore: typeof withInboxStore) {
         threadsStore,
         "readwrite",
         (store) => {
+          checkSession?.();
           for (const thread of threads) {
             store.put({ ...thread, accountEmail, lastConfirmedAt });
           }
@@ -136,6 +143,7 @@ function createThreadCache(withStore: typeof withInboxStore) {
         threadsStore,
         "readwrite",
         (store) => {
+          checkSession?.();
           const keys: IDBValidKey[] = [];
           return scan(
             store

@@ -30,6 +30,7 @@ interface InboxProps {
   mail: MailBackend;
   mailAvailable?: boolean;
   mailSession?: AbortSignal;
+  checkMailSession?: () => void;
   cache?: ThreadCache;
   onAccount?: (accountEmail: string) => void;
   reload: () => void;
@@ -50,6 +51,19 @@ function runCancelable<T>(
       if (!signal.aborted) onError(error);
     },
   );
+}
+
+function inSession(signal: AbortSignal, session?: AbortSignal) {
+  if (!session || signal.aborted) return signal;
+  if (session.aborted) return session;
+  const combined = new AbortController();
+  for (const source of [signal, session]) {
+    source.addEventListener("abort", () => combined.abort(source.reason), {
+      once: true,
+      signal: combined.signal,
+    });
+  }
+  return combined.signal;
 }
 
 const ICONS = {
@@ -110,6 +124,7 @@ function AppProvider({
   mail,
   mailAvailable,
   mailSession,
+  checkMailSession,
   cache,
   onAccount,
 }: {
@@ -117,6 +132,7 @@ function AppProvider({
   mail: MailBackend;
   mailAvailable: boolean;
   mailSession?: AbortSignal;
+  checkMailSession?: () => void;
   cache: ThreadCache;
   onAccount?: (accountEmail: string) => void;
 }) {
@@ -141,7 +157,7 @@ function AppProvider({
     threadListAbortController.current = new AbortController();
     setLoadingPage(undefined);
     const signal = threadListAbortController.current.signal;
-    return mailSession ? AbortSignal.any([signal, mailSession]) : signal;
+    return inSession(signal, mailSession);
   }, [mailSession]);
 
   const messageCache = useRef(
@@ -167,18 +183,17 @@ function AppProvider({
     (id: string) => {
       const cached = messageCache.get(id);
       if (cached) return cached;
-      const signal = mailSession
-        ? AbortSignal.any([mailSession, mailboxReads.current.signal])
-        : mailboxReads.current.signal;
+      const signal = inSession(mailboxReads.current.signal, mailSession);
       const request = mail
         .getThread(id, signal)
         .then(({ thread, accountEmail }) => {
           signal.throwIfAborted();
+          checkMailSession?.();
           if (accountEmail !== lastMailbox.current)
             throw new DOMException("The Gmail account changed.", "AbortError");
           if (!thread) return [];
           void cache
-            .saveCachedThreads(accountEmail, [thread], signal)
+            .saveCachedThreads(accountEmail, [thread], signal, checkMailSession)
             .catch(() => {});
           return presentMessages(
             thread,
@@ -192,7 +207,7 @@ function AppProvider({
       messageCache.set(id, request);
       return request;
     },
-    [cache, mail, mailSession, messageCache],
+    [cache, checkMailSession, mail, mailSession, messageCache],
   );
 
   const listPage = useCallback(
@@ -210,6 +225,7 @@ function AppProvider({
             .catch(() => new Map()),
         onAccount: (accountEmail) => {
           signal.throwIfAborted();
+          checkMailSession?.();
           if (lastMailbox.current && lastMailbox.current !== accountEmail) {
             mailboxReads.current.abort();
             mailboxReads.current = new AbortController();
@@ -223,9 +239,10 @@ function AppProvider({
           onAccount?.(accountEmail);
           if (hydratedMailbox.current === accountEmail) return;
           void cache
-            .loadCachedThreads(accountEmail, signal)
+            .loadCachedThreads(accountEmail, signal, checkMailSession)
             .then((records) => {
               if (signal.aborted) return;
+              checkMailSession?.();
               hydratedMailbox.current = accountEmail;
               if (!showPreview) return;
               const preview = records
@@ -256,6 +273,7 @@ function AppProvider({
       });
       showPreview = false;
       signal.throwIfAborted();
+      checkMailSession?.();
       const threads = presentPage(page, criterion);
       const matchingIds =
         criterion && new Set(threads.map((thread) => thread.id));
@@ -266,11 +284,12 @@ function AppProvider({
             ? page.threads.filter((thread) => matchingIds.has(thread.threadId))
             : page.threads,
           signal,
+          checkMailSession,
         )
         .catch(() => {});
       return { threads, nextPage: page.nextPage };
     },
-    [cache, mail, messageCache, onAccount, presentPage, view],
+    [cache, checkMailSession, mail, messageCache, onAccount, presentPage, view],
   );
 
   const refresh = useCallback(() => {
@@ -1007,6 +1026,7 @@ export function Inbox({
   mail,
   mailAvailable = true,
   mailSession,
+  checkMailSession,
   cache = threadCache,
   onAccount,
   reload,
@@ -1017,6 +1037,7 @@ export function Inbox({
       mail={mail}
       mailAvailable={mailAvailable}
       mailSession={mailSession}
+      checkMailSession={checkMailSession}
       cache={cache}
       onAccount={onAccount}
     >

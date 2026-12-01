@@ -1,3 +1,5 @@
+import { authStore, withInboxStore } from "./inbox-db";
+
 const gmailScope = "https://www.googleapis.com/auth/gmail.modify";
 
 type TokenResponse = { access_token?: string; expires_in?: number | string };
@@ -13,11 +15,19 @@ type OAuth = {
 };
 
 type Access = { token: string; expiresAt: number; clientId: string };
-export const accessStorageKey = "inbox-triage:gmail";
-export const disconnectedAccessMarker = "null";
-const expiredAccessMarker = "expired";
-let access: Access | null | undefined;
-let storedAccess: string | null = null;
+type SavedAccess = Access & { accountEmail: string };
+type StorageType = "localStorage" | "sessionStorage";
+type LegacyRecord = { storage: StorageType; value: string };
+type ConnectionState = "pending" | "ready" | "manual" | "expired";
+
+const legacyAccessKey = "inbox-triage:gmail";
+export const accessStorageKey = "inbox-triage:gmail-connection";
+export const accessEndEvent = "inbox-triage:disconnected";
+let access: Access | null = null;
+let marker: string | null | undefined;
+let legacy: LegacyRecord | undefined;
+let savedAccount: string | undefined;
+let saving: { access: Access; accountEmail: string } | undefined;
 let googleScript: Promise<void> | undefined;
 
 function googleOAuth() {
@@ -42,95 +52,206 @@ export function loadGoogleSignIn() {
   return googleScript;
 }
 
-function saveAccess(
-  value: Access | null,
-  reason: "manual" | "expired" = "manual",
-) {
-  access = value;
-  const record = value
-    ? JSON.stringify(value)
-    : reason === "expired"
-      ? expiredAccessMarker
-      : disconnectedAccessMarker;
+function readStorage(storage: StorageType, key: string) {
   try {
-    localStorage.setItem(accessStorageKey, record);
-    storedAccess = record;
+    return window[storage].getItem(key);
   } catch {
+    return undefined;
+  }
+}
+
+function readMarker() {
+  return readStorage("localStorage", accessStorageKey);
+}
+
+function publish(state: ConnectionState) {
+  try {
+    const next = `${state}:${crypto.randomUUID()}`;
+    localStorage.setItem(accessStorageKey, next);
+    marker = next;
+  } catch {
+    // Browser storage can be disabled independently of IndexedDB.
+    marker = readMarker();
+  }
+}
+
+function legacyRecords() {
+  return (["localStorage", "sessionStorage"] as const).flatMap((storage) => {
+    const value = readStorage(storage, legacyAccessKey);
+    return value == null ? [] : [{ storage, value }];
+  });
+}
+
+function clearLegacy(records: LegacyRecord[]) {
+  for (const { storage, value } of records) {
     try {
-      sessionStorage.setItem(accessStorageKey, record);
+      if (window[storage].getItem(legacyAccessKey) === value)
+        window[storage].removeItem(legacyAccessKey);
     } catch {
-      // Keep access in memory when browser storage is unavailable.
+      // Browser storage can be disabled independently of IndexedDB.
     }
-    return;
-  }
-  clearTabToken();
-}
-
-function clearTabToken() {
-  try {
-    sessionStorage.removeItem(accessStorageKey);
-  } catch {
-    // Browser settings can block tab storage.
   }
 }
 
-function parseAccess(record: string | null): Access | null {
-  if (!record || record === expiredAccessMarker) return null;
+function isAccess(value: Partial<Access> | null): value is Access {
+  return (
+    typeof value?.token === "string" &&
+    value.token !== "" &&
+    typeof value.clientId === "string" &&
+    Number.isFinite(value.expiresAt) &&
+    value.expiresAt! > Date.now()
+  );
+}
+
+function parseAccess(record: string): Access | null {
   try {
     const value = JSON.parse(record);
-    if (
-      typeof value?.token === "string" &&
-      value.token &&
-      typeof value.clientId === "string" &&
-      Number.isFinite(value.expiresAt)
-    )
-      return value;
+    return isAccess(value) ? value : null;
   } catch {
-    // An unreadable record cannot be used to connect to Gmail.
+    return null;
   }
-  return null;
 }
 
-function loadAccess(): Access | null {
-  try {
-    storedAccess = localStorage.getItem(accessStorageKey);
-  } catch {
-    // Try tab storage when persistent storage is blocked.
-  }
-  // A saved sign-out or expiry takes precedence over an older tab's token.
-  if (storedAccess !== null) {
-    clearTabToken();
-    return parseAccess(storedAccess);
-  }
-  try {
-    const previous = parseAccess(sessionStorage.getItem(accessStorageKey));
-    if (previous && previous.expiresAt > Date.now()) {
-      saveAccess(previous);
-      return previous;
+function withAccess<T>(
+  mode: IDBTransactionMode,
+  read: (saved: SavedAccess | undefined, store: IDBObjectStore) => T,
+) {
+  return withInboxStore(authStore, mode, (store) => {
+    return new Promise<T>((resolve, reject) => {
+      const request = store.getAll(undefined, 1);
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        try {
+          resolve(read(request.result[0], store));
+        } catch (error) {
+          reject(error);
+        }
+      };
+    });
+  });
+}
+
+export async function restoreAccess() {
+  const initial = readMarker();
+  marker = initial;
+  if (initial && !initial.startsWith("ready:")) return null;
+  const saved = await withAccess("readonly", (value) => value).catch(
+    () => undefined,
+  );
+  if (readMarker() !== initial || access) return currentAccess();
+  if (saved && isAccess(saved) && typeof saved.accountEmail === "string") {
+    savedAccount = saved.accountEmail;
+    access = saved;
+    clearLegacy(
+      legacyRecords().filter(({ value }) => {
+        const previous = parseAccess(value);
+        return (
+          previous?.token === saved.token &&
+          previous.clientId === saved.clientId &&
+          previous.expiresAt === saved.expiresAt
+        );
+      }),
+    );
+  } else if (initial == null) {
+    // A local sign-out record takes precedence over an older tab token.
+    const [record] = legacyRecords();
+    if (record) {
+      access = parseAccess(record.value);
+      if (access) legacy = record;
     }
-  } catch {
-    // Tab storage is optional.
   }
-  return null;
+  return access;
+}
+
+function boundAccess() {
+  if (
+    readMarker() !== marker ||
+    (legacy && readStorage(legacy.storage, legacyAccessKey) !== legacy.value)
+  ) {
+    access = null;
+    legacy = undefined;
+    savedAccount = undefined;
+  }
+  return access;
 }
 
 export function currentAccess() {
-  if (access === undefined) access = loadAccess();
-  try {
-    // Requests from an open inbox must stay bound to its original mailbox.
-    if (access && localStorage.getItem(accessStorageKey) !== storedAccess)
-      access = null;
-  } catch {
-    // The in-memory token remains available when storage is blocked.
+  const active = boundAccess();
+  if (active && active.expiresAt <= Date.now()) {
+    disconnect("expired", active);
+    return null;
   }
-  if (access?.token && access.expiresAt > Date.now()) return access;
-  if (access) saveAccess(null, "expired");
-  return null;
+  return active;
 }
 
-export function disconnect(reason: "manual" | "expired" = "manual") {
-  if (reason === "manual" || currentAccess()) saveAccess(null, reason);
-  window.dispatchEvent(new Event("inbox-triage:disconnected"));
+export function rememberAccount(accountEmail: string) {
+  const active = currentAccess();
+  if (
+    !active ||
+    !accountEmail ||
+    accountEmail === savedAccount ||
+    (saving?.access === active && saving.accountEmail === accountEmail)
+  )
+    return;
+  const pending = { access: active, accountEmail };
+  saving = pending;
+  const records = legacyRecords();
+  const migrating = legacy !== undefined;
+  void withAccess("readwrite", (saved, store) => {
+    if (currentAccess() !== active || saving !== pending) return false;
+    if (migrating && saved && isAccess(saved) && saved.token !== active.token)
+      return false;
+    store.clear();
+    const { token, expiresAt, clientId } = active;
+    store.put({ accountEmail, token, expiresAt, clientId });
+    return true;
+  })
+    .then((written) => {
+      if (!written || currentAccess() !== active || saving !== pending) return;
+      savedAccount = accountEmail;
+      legacy = undefined;
+      if (!marker?.startsWith("ready:")) publish("ready");
+      // Keep the import source until the new transaction has committed.
+      clearLegacy(records);
+    })
+    .catch(() => {
+      // Continue with the in-memory connection when persistence fails.
+    })
+    .finally(() => {
+      if (saving === pending) saving = undefined;
+    });
+}
+
+export function accessChanged(event: StorageEvent) {
+  if (event.key === accessStorageKey || event.key === null) return true;
+  return Boolean(legacy && event.key === legacyAccessKey);
+}
+
+export function disconnect(
+  reason: "manual" | "expired" = "manual",
+  expected?: Access,
+) {
+  const active = boundAccess();
+  if (expected && active !== expected) return false;
+  if (active) {
+    const records = legacyRecords();
+    publish(reason);
+    const invalidation = marker;
+    access = null;
+    legacy = undefined;
+    savedAccount = undefined;
+    clearLegacy(records);
+    void withAccess("readwrite", (saved, store) => {
+      if (readMarker() !== invalidation) return;
+      if (
+        (reason === "manual" && invalidation?.startsWith("manual:")) ||
+        saved?.token === active.token
+      )
+        store.clear();
+    }).catch(() => {});
+  }
+  window.dispatchEvent(new CustomEvent(accessEndEvent, { detail: reason }));
+  return active !== null;
 }
 
 export function connect(clientId: string) {
@@ -173,7 +294,10 @@ export function connect(clientId: string) {
             expiresAt: Date.now() + lifetime * 1000,
             clientId,
           };
-          saveAccess(nextAccess);
+          publish("pending");
+          access = nextAccess;
+          legacy = undefined;
+          savedAccount = undefined;
           resolve(nextAccess);
         },
         error_callback(error) {

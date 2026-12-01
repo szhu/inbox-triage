@@ -1,12 +1,13 @@
 export const threadsStore = "threads";
+export const authStore = "auth";
 
-export function createInboxStore(databaseName: string) {
+export function createInboxStore(databaseName: string, storeAuth = false) {
   let connection: Promise<IDBDatabase> | undefined;
 
   function open() {
     if (connection) return connection;
     const opening = new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open(databaseName, 1);
+      const request = indexedDB.open(databaseName, storeAuth ? 2 : 1);
       let blocked = false;
       const forgetConnection = () => {
         if (connection === opening) connection = undefined;
@@ -22,6 +23,10 @@ export function createInboxStore(databaseName: string) {
             "lastConfirmedAt",
           ]);
         }
+        if (storeAuth && event.oldVersion < 2)
+          request.result.createObjectStore(authStore, {
+            keyPath: "accountEmail",
+          });
       };
       request.onerror = () => reject(request.error);
       request.onblocked = () => {
@@ -105,4 +110,4 @@ export function createInboxStore(databaseName: string) {
   };
 }
 
-export const withInboxStore = createInboxStore("inbox-triage");
+export const withInboxStore = createInboxStore("inbox-triage", true);

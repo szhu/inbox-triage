@@ -1,13 +1,15 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Inbox } from "./client";
 import {
-  accessStorageKey,
+  accessChanged,
+  accessEndEvent,
   connect,
   currentAccess,
   disconnect,
-  disconnectedAccessMarker,
   loadGoogleSignIn,
+  rememberAccount,
+  restoreAccess,
 } from "./gmail-auth";
 import { gmail } from "./gmail-web";
 import { threadCache } from "./thread-cache";
@@ -20,52 +22,60 @@ function reload() {
 }
 
 function Site() {
-  const [clientId, setClientId] = useState(
-    () => configuredId || currentAccess()?.clientId || "",
-  );
-  const [access, setAccess] = useState(() => {
-    const current = currentAccess();
-    return current && (!configuredId || current.clientId === configuredId)
-      ? current
-      : null;
-  });
-  const [inboxVersion, setInboxVersion] = useState(0);
+  const [clientId, setClientId] = useState(configuredId);
+  const [access, setAccess] =
+    useState<Awaited<ReturnType<typeof restoreAccess>>>(null);
   const mailSession = useMemo(() => new AbortController(), [access]);
+  const checkMailSession = useCallback(() => {
+    if (!access || currentAccess() !== access)
+      throw new DOMException("The Gmail connection changed.", "AbortError");
+  }, [access]);
+  const [inboxVersion, setInboxVersion] = useState(0);
+  const [restoring, setRestoring] = useState(true);
   const [ready, setReady] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    if (access) return;
+    let mounted = true;
+    void restoreAccess().then((saved) => {
+      if (!mounted) return;
+      if (saved && (!configuredId || saved.clientId === configuredId)) {
+        setAccess(saved);
+        setClientId(saved.clientId);
+      }
+      setRestoring(false);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (access || restoring) return;
     void loadGoogleSignIn().then(
       () => setReady(true),
       (reason: Error) => setError(reason.message),
     );
-  }, [access]);
+  }, [access, restoring]);
 
   useEffect(() => {
-    const onDisconnect = () => {
+    function endSession(reset: boolean) {
       mailSession.abort();
       setAccess(null);
-    };
-    function onStorage(event: StorageEvent) {
-      if (
-        event.storageArea !== window.localStorage ||
-        (event.key !== accessStorageKey && event.key !== null) ||
-        currentAccess()
-      )
-        return;
-      onDisconnect();
-      if (
-        event.newValue === null ||
-        event.newValue === disconnectedAccessMarker
-      )
-        setInboxVersion((version) => version + 1);
+      if (reset) setInboxVersion((version) => version + 1);
     }
-    window.addEventListener("inbox-triage:disconnected", onDisconnect);
+    function onDisconnect(event: Event) {
+      endSession((event as CustomEvent<string>).detail === "manual");
+    }
+    function onStorage(event: StorageEvent) {
+      if (accessChanged(event) && !currentAccess())
+        endSession(!event.newValue?.startsWith("expired:"));
+    }
+    window.addEventListener(accessEndEvent, onDisconnect);
     window.addEventListener("storage", onStorage);
     return () => {
-      window.removeEventListener("inbox-triage:disconnected", onDisconnect);
+      window.removeEventListener(accessEndEvent, onDisconnect);
       window.removeEventListener("storage", onStorage);
     };
   }, [mailSession]);
@@ -87,9 +97,13 @@ function Site() {
     <button
       className="toggle-btn"
       onClick={() => {
-        disconnect();
-        void threadCache.clearCachedThreads().catch(() => {});
-        setInboxVersion((version) => version + 1);
+        mailSession.abort();
+        if (disconnect("manual", access)) {
+          void threadCache.clearCachedThreads().catch(() => {});
+        } else {
+          setAccess(null);
+          setInboxVersion((version) => version + 1);
+        }
       }}
     >
       Disconnect
@@ -99,7 +113,7 @@ function Site() {
       className="gmail-connection"
       onSubmit={async (event) => {
         event.preventDefault();
-        if (!ready || connecting) return;
+        if (restoring || !ready || connecting) return;
         setConnecting(true);
         setError("");
         try {
@@ -163,7 +177,10 @@ function Site() {
           </details>
         </>
       )}
-      <button className="toggle-btn" disabled={!ready || connecting}>
+      <button
+        className="toggle-btn"
+        disabled={restoring || !ready || connecting}
+      >
         {connecting ? "Waiting for Google…" : "Connect Gmail"}
       </button>
       {error ? <p role="alert">{error}</p> : null}
@@ -175,6 +192,8 @@ function Site() {
       key={inboxVersion}
       mail={gmail}
       mailSession={mailSession.signal}
+      checkMailSession={checkMailSession}
+      onAccount={rememberAccount}
       mailAvailable={access !== null}
       reload={reload}
       senderFooter={senderFooter}
