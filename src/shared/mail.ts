@@ -66,6 +66,15 @@ export interface ThreadDetails<Body = string> {
 export interface ListThreadsOptions {
   onAccount?: (accountEmail: string) => void | Promise<void>;
   criterion?: SenderGroupCriterion;
+  getCachedThreads?: (
+    accountEmail: string,
+    threadIds: string[],
+  ) => Promise<ReadonlyMap<string, ThreadRecord>>;
+}
+
+export interface ThreadReference {
+  id: string;
+  historyId?: string;
 }
 
 export interface MailBackend {

@@ -1,5 +1,10 @@
 import * as gmail from "../shared/gmail";
-import type { MailBackend } from "../shared/mail";
+import type {
+  ListThreadsOptions,
+  MailBackend,
+  ThreadRecord,
+  ThreadReference,
+} from "../shared/mail";
 import { decodeThread } from "./gmail-messages";
 
 export type GmailTransport = (
@@ -7,13 +12,48 @@ export type GmailTransport = (
   signal?: AbortSignal,
 ) => Promise<unknown[]>;
 
+export async function resolveThreadRecords(
+  references: ThreadReference[],
+  accountEmail: string,
+  load: (ids: string[]) => Promise<ThreadRecord[]>,
+  getCachedThreads?: ListThreadsOptions["getCachedThreads"],
+): Promise<ThreadRecord[]> {
+  if (!references.length) return [];
+  const cached = await getCachedThreads?.(
+    accountEmail,
+    references.map(({ id }) => id),
+  );
+  const records = new Map<string, ThreadRecord>();
+  const missing: string[] = [];
+  for (const { id, historyId } of references) {
+    const thread = cached?.get(id);
+    if (
+      thread &&
+      typeof historyId === "string" &&
+      historyId &&
+      historyId === thread.historyId
+    )
+      records.set(id, thread);
+    else missing.push(id);
+  }
+  if (missing.length) {
+    for (const thread of await load(missing))
+      records.set(thread.threadId, thread);
+  }
+  return references.flatMap(({ id }) => {
+    const thread = records.get(id);
+    return thread ? [thread] : [];
+  });
+}
+
 export function createGmailBackend(connect: () => GmailTransport): MailBackend {
   async function run<T>(
     operation: gmail.GmailOperation<T>,
     signal?: AbortSignal,
-    send = connect(),
+    transport?: GmailTransport,
   ): Promise<T> {
     signal?.throwIfAborted();
+    const send = transport ?? connect();
     let step = operation.next();
     while (!step.done) {
       const responses = await send(step.value, signal);
@@ -34,12 +74,17 @@ export function createGmailBackend(connect: () => GmailTransport): MailBackend {
       );
       if (!accountEmail) throw new Error("Gmail did not identify the mailbox.");
       await options?.onAccount?.(accountEmail);
-      const threads = await run(
-        gmail.readThreads(references.map(({ id }) => id)),
-        signal,
-        send,
+      const threads = await resolveThreadRecords(
+        references,
+        accountEmail,
+        (ids) =>
+          run(gmail.readThreads(ids), signal, send).then((records) =>
+            records.map(decodeThread),
+          ),
+        options?.getCachedThreads,
       );
-      return { accountEmail, nextPage, threads: threads.map(decodeThread) };
+      signal?.throwIfAborted();
+      return { accountEmail, nextPage, threads };
     },
     async getThread(id, signal) {
       const result = await run(gmail.getThread(id), signal);

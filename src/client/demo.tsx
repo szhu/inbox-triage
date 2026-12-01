@@ -3,6 +3,7 @@ import { presentThread } from "../shared/gmail-data";
 import type { MailBackend, ThreadRecord } from "../shared/mail";
 import { matchesSenderGroup } from "../shared/senders";
 import { Inbox } from "./client";
+import { resolveThreadRecords } from "./gmail-client";
 import { demoThreadCache } from "./thread-cache";
 
 const accountEmail = "demo@inbox.example";
@@ -47,8 +48,6 @@ const threads: ThreadRecord[] = [
     ],
   };
 });
-let historyId = threads.length;
-
 function thread(id: string) {
   const value = threads.find((item) => item.threadId === id);
   if (!value) throw new Error("Demo thread not found.");
@@ -57,13 +56,15 @@ function thread(id: string) {
 
 function setLabel(id: string, label: string, enabled: boolean) {
   const record = thread(id);
-  record.historyId = String(++historyId);
   for (const message of record.messages) {
     const labels = new Set(message.labelIds);
     if (enabled) labels.add(label);
     else labels.delete(label);
-    message.labelIds = [...labels];
+    message.labelIds = [...labels].sort();
   }
+  record.historyId = JSON.stringify(
+    record.messages.map((message) => message.labelIds),
+  );
 }
 
 const mail: MailBackend = {
@@ -83,8 +84,18 @@ const mail: MailBackend = {
     });
     const start = Number(cursor ?? 0);
     const end = start + 3;
+    const references = visible
+      .slice(start, end)
+      .map(({ threadId, historyId }) => ({ id: threadId, historyId }));
+    const matchingThreads = await resolveThreadRecords(
+      references,
+      accountEmail,
+      async (ids) => structuredClone(ids.map(thread)),
+      options?.getCachedThreads,
+    );
+    signal?.throwIfAborted();
     return {
-      threads: structuredClone(visible.slice(start, end)),
+      threads: matchingThreads,
       nextPage: end < visible.length ? String(end) : null,
       accountEmail,
     };

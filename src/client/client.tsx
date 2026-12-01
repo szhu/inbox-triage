@@ -201,9 +201,14 @@ function AppProvider({
       signal: AbortSignal,
       criterion?: SenderGroupCriterion,
     ) => {
+      let showPreview = true;
       const page = await mail.listThreads(view, cursor, signal, {
         criterion,
-        onAccount: async (accountEmail) => {
+        getCachedThreads: (accountEmail, ids) =>
+          cache
+            .readCachedThreads(accountEmail, ids, signal)
+            .catch(() => new Map()),
+        onAccount: (accountEmail) => {
           signal.throwIfAborted();
           if (lastMailbox.current && lastMailbox.current !== accountEmail) {
             mailboxReads.current.abort();
@@ -217,32 +222,39 @@ function AppProvider({
           lastMailbox.current = accountEmail;
           onAccount?.(accountEmail);
           if (hydratedMailbox.current === accountEmail) return;
-          // Missing or blocked storage leaves the ordinary Gmail load available.
-          const records = await cache
+          void cache
             .loadCachedThreads(accountEmail, signal)
-            .catch(() => []);
-          signal.throwIfAborted();
-          hydratedMailbox.current = accountEmail;
-          const preview = records
-            .filter(
-              (record) =>
-                view === "all" ||
-                record.messages.some((message) =>
-                  message.labelIds.includes("INBOX"),
-                ),
-            )
-            .sort((a, b) => {
-              const first = a.messages[a.messages.length - 1]?.date ?? "";
-              const second = b.messages[b.messages.length - 1]?.date ?? "";
-              return second.localeCompare(first);
+            .then((records) => {
+              if (signal.aborted) return;
+              hydratedMailbox.current = accountEmail;
+              if (!showPreview) return;
+              const preview = records
+                .filter(
+                  (record) =>
+                    view === "all" ||
+                    record.messages.some((message) =>
+                      message.labelIds.includes("INBOX"),
+                    ),
+                )
+                .sort((a, b) => {
+                  const first = a.messages[a.messages.length - 1]?.date ?? "";
+                  const second = b.messages[b.messages.length - 1]?.date ?? "";
+                  return second.localeCompare(first);
+                })
+                .slice(0, 50);
+              if (preview.length)
+                setAllThreads(
+                  presentPage({
+                    threads: preview,
+                    nextPage: null,
+                    accountEmail,
+                  }),
+                );
             })
-            .slice(0, 50);
-          if (preview.length)
-            setAllThreads(
-              presentPage({ threads: preview, nextPage: null, accountEmail }),
-            );
+            .catch(() => {});
         },
       });
+      showPreview = false;
       signal.throwIfAborted();
       const threads = presentPage(page, criterion);
       const matchingIds =
