@@ -57,13 +57,14 @@ export const PAGE_HTML = `<!DOCTYPE html>
       border-top: 1px solid #ddd;
       font-size: 0.85rem;
     }
-    #senders .sender-row { display: flex; align-items: center; padding: 0.5rem 0.8rem; font-size: 0.85rem; cursor: pointer; border-bottom: 1px solid #eee; white-space: nowrap; }
+    #senders :is(.sender-row, .load-more-btn) { box-sizing: border-box; min-height: 3.375rem; padding: 0.5rem 0.8rem; border-bottom: 1px solid #eee; }
+    #senders .sender-row { display: flex; align-items: center; font-size: 0.85rem; cursor: pointer; white-space: nowrap; }
     #senders .sender-row:hover { background: #f5f5f5; }
     #senders .sender-row.selected { background: #e8f0fe; }
     #senders .sender-text { display: flex; flex-direction: column; overflow: hidden; flex: 1; }
     #senders .sender-display-name { overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
     #senders .sender-others-count { font-weight: 400; color: #666; }
-    #senders .sender-name { overflow: hidden; text-overflow: ellipsis; color: #666; font-size: 0.8rem; }
+    #senders .sender-name { overflow: hidden; text-overflow: ellipsis; }
     #senders .unread-count { color: #666; margin-left: 0.5rem; min-width: 1.2rem; text-align: right; }
     #senders .icon-btn { margin-left: 0.5rem; }
     .archived > *:not(.actions):not(.icon-btn) { opacity: 0.35; }
@@ -71,8 +72,9 @@ export const PAGE_HTML = `<!DOCTYPE html>
     body.pwa #topbar { padding-top: calc(0.6rem + env(safe-area-inset-top, 0px) + 2rem); }
     #senders { padding-bottom: env(safe-area-inset-bottom, 0px); }
     #threads .rows { padding-bottom: env(safe-area-inset-bottom, 0px); }
-    .load-more-btn { font: inherit; font-size: 0.85rem; cursor: pointer; display: block; margin: 0.8rem auto; padding: 0.4rem 1rem; border: 1px solid #ccc; border-radius: 3px; background: #fff; }
-    @media (hover: hover) { .load-more-btn:hover:not(:disabled) { background: #f0f0f0; } }
+    .load-more-btn { display: block; width: 100%; border: 0; border-radius: 0; background: #fff; font: inherit; text-align: center; cursor: pointer; }
+    #senders .sender-name, .load-more-btn { color: #666; font-size: 0.8rem; }
+    @media (hover: hover) { .load-more-btn:hover:not(:disabled) { background: #f5f5f5; } }
     .load-more-btn:disabled { cursor: default; color: #999; }
     #threads .header { display: none; }
     #threads .row {

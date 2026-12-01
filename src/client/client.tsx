@@ -538,6 +538,7 @@ function SenderList() {
           threads={allThreads.filter((t) => t.senderGroup === group)}
         />
       ))}
+      <LoadMoreThreads />
     </div>
   );
 }
@@ -671,9 +672,8 @@ function Row({ t }: { t: MailThread }) {
   );
 }
 
-function ThreadRows() {
+function LoadMoreThreads() {
   const {
-    allThreads,
     nextPage,
     loadingMore,
     setLoadingMore,
@@ -718,6 +718,21 @@ function ThreadRows() {
     cachePageMessages,
   ]);
 
+  return nextPage === null ? null : (
+    <button
+      type="button"
+      className="load-more-btn"
+      onClick={loadMore}
+      disabled={!canChangeMail || loadingMore}
+    >
+      {loadingMore ? "Loading…" : "Load more threads"}
+    </button>
+  );
+}
+
+function ThreadRows() {
+  const { allThreads, nextPage } = useAppContext();
+
   return (
     <div id="main">
       <div id="threads" hidden={allThreads.length === 0 && nextPage === null}>
@@ -732,15 +747,6 @@ function ThreadRows() {
             <Row key={t.id} t={t} />
           ))}
         </div>
-        {nextPage === null ? null : (
-          <button
-            className="load-more-btn"
-            onClick={loadMore}
-            disabled={!canChangeMail || loadingMore}
-          >
-            {loadingMore ? "Loading…" : "Load more"}
-          </button>
-        )}
       </div>
     </div>
   );
